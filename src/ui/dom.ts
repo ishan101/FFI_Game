@@ -82,6 +82,14 @@ export const ICON_CROSS = `<svg viewBox="0 0 24 24" class="mark-svg" aria-hidden
   <path d="M6.5 6.5l11 11M17.5 6.5l-11 11" fill="none" stroke-width="3" />
 </svg>`;
 
+/**
+ * Chevron for the question banner's peek toggle. It points down when the card is
+ * open ("fold this away") and CSS flips it when the card is collapsed.
+ */
+export const ICON_CHEVRON = `<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+  <path d="M6 9.5l6 6 6-6" fill="none" stroke-width="2.4" />
+</svg>`;
+
 /** Small upward chevron used by the "jump onto the platform" hint. */
 export const ICON_UP = `<svg viewBox="0 0 24 24" class="mark-svg" aria-hidden="true" focusable="false">
   <path d="M12 6l7 9H5z" />

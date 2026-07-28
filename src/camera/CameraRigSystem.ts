@@ -1,11 +1,35 @@
 import * as THREE from 'three';
-import { damp, saturate } from '../core/noise';
+import { clamp, damp, saturate } from '../core/noise';
+import { CHECKPOINT_COUNT, PAD_RISE, PAD_W, answerZ, laneX } from '../game/layout';
 import type { CameraRigService, GameContext, System } from '../core/types';
 
 /**
  * Third-person spring rig with terrain-aware collision.
  * Runs late (order 900) so it sees the final player transform for this frame —
  * following a stale position is the classic source of camera judder.
+ *
+ * CHECKPOINT FRAMING (the "I can't see the platforms" fix)
+ * -------------------------------------------------------
+ * The HUD owns the top 30% of the viewport while a question is up, so the four
+ * answer plinths have to be framed inside the lower 60%. The naive instinct —
+ * raise the boom and pitch down — makes it *worse*: while the camera keeps
+ * looking at the boy, lifting the camera by dy swings the look direction down by
+ * ~dy/d (d = boom length) but only swings the platforms down by ~dy/D (D = the
+ * much larger camera-to-platform distance). The net effect pushes anything
+ * distant UP the screen, straight under the banner. That is exactly the bug.
+ *
+ * So the framing works on the *aim point* instead. Each frame, while a quiz is
+ * armed, we:
+ *   1. pull the boom back (enough to fit the 20.4 m lane span across the frame,
+ *      clamped) and add a small pitch bias, purely for a wider, higher read;
+ *   2. solve for the view elevation `phi` that puts the highest point of the
+ *      platform group at a chosen NDC y, then clamp `phi` so the boy himself
+ *      cannot slide off the bottom edge;
+ *   3. express the result as a world-space *offset* added to the normal
+ *      look-at, weighted by an eased 0..1 blend.
+ * Because it is an offset and not a pose, mouse/touch look keeps working: yaw is
+ * untouched (the player can orbit the whole scene) and pitch still drives the
+ * boom elevation. Nothing is locked and nothing snaps.
  */
 export class CameraRigSystem implements System, CameraRigService {
   readonly name = 'cameraRig';
@@ -13,9 +37,12 @@ export class CameraRigSystem implements System, CameraRigService {
 
   private target: THREE.Object3D | null = null;
   private orbitYaw = 0;
-  private orbitPitch = 0.16;
-  private distance = 5.4;
-  private currentDistance = 5.4;
+  private orbitPitch = BASE_PITCH;
+  private distance = BASE_DISTANCE;
+  private currentDistance = BASE_DISTANCE;
+  /** Boom length after terrain occlusion, in world units. */
+  private boom = BASE_DISTANCE;
+  private boomReady = false;
   private smoothTarget = new THREE.Vector3();
   private shakeAmount = 0;
   private shakeTime = 0;
@@ -23,6 +50,19 @@ export class CameraRigSystem implements System, CameraRigService {
   private shotTime = 0;
   private shotDuration = 0;
   private initialised = false;
+
+  /* ---- checkpoint framing state ---- */
+  /** 0..1, eased. 1 = fully framed on the answer platforms. */
+  private frameWeight = 0;
+  private frameArmed = false;
+  /** Remaining time of an explicit playShot('checkpoint'). */
+  private frameHold = 0;
+  private frameCp = 0;
+  /** True until the player takes the camera over with their own look input. */
+  private frameAutoYaw = false;
+  private framePullback = 0;
+  /** World-space look-at offset produced by the framing solver. */
+  private readonly frameAim = new THREE.Vector3();
 
   cinematic = false;
 
@@ -35,14 +75,34 @@ export class CameraRigSystem implements System, CameraRigService {
     ctx.events.on('player:land', ({ impact }) => {
       if (impact > 0.35) this.shake(impact * 0.5, 0.25);
     });
+
+    // Enter/leave the checkpoint framing with the question itself.
+    ctx.events.on('quiz:show', ({ checkpoint }) => {
+      this.frameCp = checkpoint;
+      this.frameArmed = true;
+      this.frameAutoYaw = true;
+    });
+    ctx.events.on('quiz:hide', () => {
+      this.frameArmed = false;
+      this.frameHold = 0;
+    });
   }
 
   setTarget(o: THREE.Object3D | null): void {
     this.target = o;
     this.initialised = false;
+    this.boomReady = false;
   }
 
   playShot(name: 'title' | 'checkpoint' | 'death' | 'hoist' | 'victory', duration = 3): void {
+    if (name === 'checkpoint') {
+      // Checkpoint framing is a bias, not a cinematic: the player keeps control
+      // of both the boy and the camera, so `cinematic` (which means "hands off"
+      // to everyone else) deliberately stays false.
+      this.frameHold = Math.max(this.frameHold, duration);
+      this.frameAutoYaw = true;
+      return;
+    }
     this.shot = name;
     this.shotTime = 0;
     this.shotDuration = duration;
@@ -72,8 +132,12 @@ export class CameraRigSystem implements System, CameraRigService {
     }
     if (!this.target) return;
 
+    /* ---- player look. Always applied; the framing never overrides it. ---- */
     this.orbitYaw -= input.lookX;
     this.orbitPitch = THREE.MathUtils.clamp(this.orbitPitch + input.lookY, -0.55, 1.05);
+    // The moment the player steers, the auto-recentre stands down for good (for
+    // this question), so the camera can never be felt to push back.
+    if (Math.abs(input.lookX) > 1e-5) this.frameAutoYaw = false;
 
     const player = ctx.services.get('player');
 
@@ -101,22 +165,68 @@ export class CameraRigSystem implements System, CameraRigService {
       }
     }
 
+    /* ---- checkpoint framing blend ---- */
+    if (this.frameHold > 0) this.frameHold = Math.max(0, this.frameHold - dt);
+    const framing = this.frameArmed || this.frameHold > 0;
+    this.frameWeight = damp(this.frameWeight, framing ? 1 : 0, framing ? 2.6 : 3.4, dt);
+    if (this.frameWeight < 1e-3) this.frameWeight = 0;
+    // Smoothstep on top of the exponential blend: no velocity step at either end.
+    const w = this.frameWeight * this.frameWeight * (3 - 2 * this.frameWeight);
+
+    const padZ = answerZ(clamp(Math.round(this.frameCp), 0, CHECKPOINT_COUNT - 1));
+    if (w > 0) this.updatePullback(ctx, padZ, dt);
+    else this.framePullback = damp(this.framePullback, 0, 3, dt);
+
+    // Ease the orbit round behind the boy so the plinths are actually in front
+    // of the lens — until the player takes over (see frameAutoYaw above).
+    if (w > 0.01 && this.frameAutoYaw) {
+      const wantYaw = Math.atan2(this.smoothTarget.x, this.smoothTarget.z - padZ);
+      this.orbitYaw = dampAngle(this.orbitYaw, wantYaw, 2.2 * w, dt);
+    }
+
     // Pull in when sprinting for a sense of speed, push out in the air.
     const speedZoom = player ? player.gait * 0.55 : 0;
     const airZoom = player && !player.grounded ? 0.8 : 0;
-    this.distance = 5.4 + speedZoom + airZoom;
+    this.distance = BASE_DISTANCE + speedZoom + airZoom + w * this.framePullback;
     this.currentDistance = damp(this.currentDistance, this.distance, 6, dt);
 
-    const cp = Math.cos(this.orbitPitch);
+    // Boom elevation. While framed the TOP of the pitch range is compressed
+    // (never reverted — input still moves the lens, just less). This is
+    // geometric, not taste: with the camera near bird's-eye the boy sits ~70 deg
+    // below the axis while the distant plinths sit near the horizon, and no aim
+    // point can fit that 70 deg spread into the lower 60% of the frame. Squashing
+    // the last of the range keeps the spread solvable, and it eases away with the
+    // framing itself so the player gets their full orbit back at the far side.
+    const raw = this.orbitPitch;
+    const squashed = raw > FRAME_PITCH_SOFT
+      ? FRAME_PITCH_SOFT + (raw - FRAME_PITCH_SOFT) * FRAME_PITCH_SQUASH
+      : raw;
+    const pitch = clamp(raw + w * (squashed + FRAME_PITCH_BIAS - raw), -0.55, 1.15);
+    const cp = Math.cos(pitch);
     _offset.set(
       Math.sin(this.orbitYaw) * cp,
-      Math.sin(this.orbitPitch) + 0.22,
+      Math.sin(pitch) + 0.22,
       Math.cos(this.orbitYaw) * cp,
     ).multiplyScalar(this.currentDistance);
 
-    _pos.copy(this.smoothTarget).add(_offset);
+    /* ---- boom collision: never clip terrain, never sit inside the boy ---- */
+    const wanted = Math.max(MIN_BOOM, _offset.length());
+    _dir.copy(_offset).divideScalar(wanted);
+    const clear = this.clearBoomLength(ctx, wanted);
+    if (!this.boomReady) {
+      this.boom = clear;
+      this.boomReady = true;
+    }
+    // Snap inwards quickly (a clipped frame is worse than a fast dolly), ease
+    // back out slowly so leaving cover does not read as a lurch.
+    this.boom = clear < this.boom
+      ? damp(this.boom, clear, 22, dt)
+      : damp(this.boom, clear, 4.5, dt);
+    this.boom = clamp(this.boom, MIN_BOOM, wanted);
 
-    // Keep the camera above the snow: sample the terrain along the boom.
+    _pos.copy(this.smoothTarget).addScaledVector(_dir, this.boom);
+
+    // Belt and braces on top of the boom walk: keep the lens above the snow.
     const terrain = ctx.services.get('terrain');
     if (terrain) {
       const minY = terrain.height(_pos.x, _pos.z) + 0.85;
@@ -124,7 +234,14 @@ export class CameraRigSystem implements System, CameraRigService {
     }
 
     camera.position.copy(_pos);
-    camera.lookAt(this.smoothTarget);
+
+    /* ---- where to look ---- */
+    _look.copy(this.smoothTarget);
+    if (w > 0) {
+      this.solveFrameAim(ctx, _pos, padZ);
+      _look.addScaledVector(this.frameAim, w);
+    }
+    camera.lookAt(_look);
 
     if (this.shakeTime > 0 && !flags.reducedMotion) {
       this.shakeTime -= dt;
@@ -138,11 +255,145 @@ export class CameraRigSystem implements System, CameraRigService {
 
     camera.updateMatrixWorld();
 
-    // Autofocus depth of field on the character.
+    // Autofocus depth of field on the character, not on the framing aim point.
     ctx.services.get('postfx')?.setFocus(camera.position.distanceTo(this.smoothTarget));
+  }
+
+  /**
+   * How much extra boom the answer platforms need to fit across the frame.
+   * All geometry is read from `layout` at call time so the level designer can
+   * move the lanes without the camera going stale.
+   */
+  private updatePullback(ctx: GameContext, padZ: number, dt: number): void {
+    const { camera } = ctx;
+    const halfSpan = Math.abs(laneX(3) - laneX(0)) * 0.5 + PAD_W * 0.5 + FRAME_MARGIN;
+    // Horizontal half-FOV, with a margin so the outer plinths are not on the edge.
+    const tanH = Math.tan(THREE.MathUtils.degToRad(camera.fov) * 0.5) * camera.aspect * 0.92;
+    const need = halfSpan / Math.max(0.2, tanH);
+    const have = Math.hypot(this.smoothTarget.x, this.smoothTarget.z - padZ);
+    const want = clamp(need - have, FRAME_MIN_PULLBACK, FRAME_MAX_PULLBACK);
+    this.framePullback = damp(this.framePullback, want, 3, dt);
+  }
+
+  /**
+   * Solve the look-at offset that drops the answer platforms into the lower part
+   * of the frame, and store it in `frameAim` (relative to `smoothTarget`).
+   *
+   * Screen height maps to the angle between the view axis and the direction to a
+   * point: ndcY = tan(elev - phi) / tan(fovY/2). Invert that for the topmost
+   * plinth to get the phi we want, then clamp phi so the boy stays on screen.
+   */
+  private solveFrameAim(ctx: GameContext, camPos: THREE.Vector3, padZ: number): void {
+    const terrain = ctx.services.get('terrain');
+    const tanHalfFov = Math.tan(THREE.MathUtils.degToRad(ctx.camera.fov) * 0.5);
+
+    // Slide the aim half-way to the lane group's centre line so an approach up
+    // an outer lane still frames all four, and a touch towards the platforms.
+    const ax = this.smoothTarget.x * 0.5;
+    const az = this.smoothTarget.z + (padZ - this.smoothTarget.z) * 0.25;
+    const dHoriz = Math.max(0.75, Math.hypot(ax - camPos.x, az - camPos.z));
+
+    // The plinth that sits highest on screen, i.e. the greatest elevation angle.
+    let elevMax = -Math.PI;
+    for (let i = 0; i < 4; i++) {
+      const x = laneX(i);
+      // + headroom for the answer board standing on the plinth.
+      const y = (terrain ? terrain.height(x, padZ) : 0) + PAD_RISE + FRAME_PAD_HEADROOM;
+      const h = Math.max(0.5, Math.hypot(x - camPos.x, padZ - camPos.z));
+      const e = Math.atan2(y - camPos.y, h);
+      if (e > elevMax) elevMax = e;
+    }
+
+    const tHoriz = Math.max(
+      0.5,
+      Math.hypot(this.smoothTarget.x - camPos.x, this.smoothTarget.z - camPos.z),
+    );
+    const elevPlayer = Math.atan2(this.smoothTarget.y - camPos.y, tHoriz);
+
+    // Aim high enough to push the group under the banner...
+    let phi = elevMax - Math.atan(FRAME_NDC_TOP * tanHalfFov);
+    // ...but never so high that the boy falls off the bottom edge...
+    phi = Math.min(phi, elevPlayer + Math.atan(-FRAME_NDC_BOTTOM * tanHalfFov));
+    // ...and never lower than simply looking at him, which would only shove the
+    // platforms further up the screen.
+    phi = Math.max(phi, elevPlayer);
+
+    const ay = camPos.y + Math.tan(phi) * dHoriz;
+    this.frameAim.set(
+      ax - this.smoothTarget.x,
+      clamp(ay - this.smoothTarget.y, 0, FRAME_MAX_LIFT),
+      az - this.smoothTarget.z,
+    );
+  }
+
+  /**
+   * Walk out along the boom and return the length that still has clearance over
+   * the terrain. Cheap heightfield samples rather than a raycast: the ground is
+   * an analytic function here, and this runs every frame.
+   */
+  private clearBoomLength(ctx: GameContext, wanted: number): number {
+    const terrain = ctx.services.get('terrain');
+    if (!terrain) return wanted;
+    let ok = wanted;
+    for (let i = 1; i <= BOOM_SAMPLES; i++) {
+      const t = (i / BOOM_SAMPLES) * wanted;
+      const x = this.smoothTarget.x + _dir.x * t;
+      const y = this.smoothTarget.y + _dir.y * t;
+      const z = this.smoothTarget.z + _dir.z * t;
+      if (y < terrain.height(x, z) + BOOM_CLEARANCE) {
+        // Stop at the last sample that was clear.
+        ok = ((i - 1) / BOOM_SAMPLES) * wanted;
+        break;
+      }
+    }
+    return Math.max(MIN_BOOM, ok);
   }
 }
 
+/** Shortest-way-round angular smoothing, shared with the character's facing. */
+function dampAngle(a: number, b: number, lambda: number, dt: number): number {
+  let diff = ((b - a + Math.PI) % (Math.PI * 2)) - Math.PI;
+  if (diff < -Math.PI) diff += Math.PI * 2;
+  return a + diff * (1 - Math.exp(-lambda * dt));
+}
+
+const BASE_DISTANCE = 5.4;
+const BASE_PITCH = 0.16;
+/** The boom can never shorten past this, so the lens stays outside the boy. */
+const MIN_BOOM = 2.15;
+const BOOM_SAMPLES = 6;
+const BOOM_CLEARANCE = 0.7;
+
+/**
+ * HUD CONTRACT: the question banner owns the top 30% of the viewport, so the
+ * answer platforms must be framed inside the lower 60%. `FRAME_NDC_TOP` is the
+ * NDC y we aim the top of the group at — 0.14 is 43% down the screen, which
+ * leaves 13% of clear air between the banner and the highest answer board.
+ */
+const FRAME_NDC_TOP = 0.14;
+/** Hard floor for the boy: he may sit low in frame, but never off it. */
+const FRAME_NDC_BOTTOM = -0.68;
+/**
+ * Extra boom elevation while framed, for a slightly more top-down read of the
+ * gaps. Deliberately small: raising the camera *widens* the angle between the boy
+ * and the plinths, and that spread is the budget the lower 60% has to fit into.
+ * 0.05 rad buys ~0.4 m of extra lift with ~3% of frame height left in hand.
+ */
+const FRAME_PITCH_BIAS = 0.05;
+/** Pitch above which the player's orbit is compressed while framed. */
+const FRAME_PITCH_SOFT = 0.2;
+const FRAME_PITCH_SQUASH = 0.1;
+const FRAME_MIN_PULLBACK = 2.4;
+const FRAME_MAX_PULLBACK = 7.5;
+/** Clamp on the aim lift, so a degenerate solve cannot fling the view skywards. */
+const FRAME_MAX_LIFT = 14;
+/** Slack either side of the outer plinths when sizing the pull-back. */
+const FRAME_MARGIN = 1.2;
+/** Allowance for the answer board standing on top of each plinth. */
+const FRAME_PAD_HEADROOM = 1.8;
+
 const _desired = new THREE.Vector3();
 const _offset = new THREE.Vector3();
+const _dir = new THREE.Vector3();
 const _pos = new THREE.Vector3();
+const _look = new THREE.Vector3();

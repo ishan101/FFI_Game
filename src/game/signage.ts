@@ -22,9 +22,12 @@
 
 import * as THREE from 'three';
 
-/** Board panel pixel size. Aspect must match BOARD_W / BOARD_H in the plinth. */
+/** Board panel pixel size. Aspect must match BOARD_W / BOARD_H in layout.ts. */
 const BOARD_TEX_W = 1536;
 const BOARD_TEX_H = 568;
+/** Exported so the geometry side can be checked against it: layout.ts authors
+ *  BOARD_W / BOARD_H in metres and stretched type is the failure mode. */
+export const BOARD_TEX_ASPECT = BOARD_TEX_W / BOARD_TEX_H;
 /** Left inset reserved for the letter medallion, in texture pixels. */
 const BADGE_INSET = 400;
 

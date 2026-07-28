@@ -14,16 +14,27 @@
  *    and the correct answer is guaranteed to *move*, so "it was C last time"
  *    is never a strategy.
  *  - INDEPENDENT REACHABILITY. While the player is standing on one plinth the
- *    other three stop being landable (`setExclusive`). A sprinting player can
- *    physically clear the 3.6 m of open snow between two lanes, and without this
- *    they could bounce from the plinth they meant to choose onto a neighbour and
- *    be killed by an answer they never picked.
+ *    other three stop being landable (see `poll`). Since the gate barrier was
+ *    added there is also a 1.8 m solid ice pillar between neighbouring lanes
+ *    whose crest is 3.55 m above a plinth top — a metre more than the jump apex —
+ *    so the hop is geometrically impossible as well as disallowed. Both are kept:
+ *    the geometry is the guarantee, the collider gating is the safety net for
+ *    clipped corners.
+ *
+ * AND ONE RULE THAT USED NOT TO BE ENFORCED AT ALL
+ *
+ *  - THE ANSWER IS COMPULSORY. `CheckpointBarrier` seals the whole 68 m walkable
+ *    corridor (and everything either side of it, out to the playable bounds) with
+ *    four openings, and each opening is plugged by an answer plinth. Landing on a
+ *    plinth is the only way past. A play-tester previously walked round the
+ *    entire quiz without jumping once.
  */
 
 import * as THREE from 'three';
 import { mulberry32 } from '../core/noise';
 import type { BoxCollider, PlayerService, QuizQuestion } from '../core/types';
 import { AnswerPlatform } from './answerPlatform';
+import { CheckpointBarrier } from './barrier';
 import {
   CHECKPOINT_Z,
   LAUNCH_D,
@@ -55,7 +66,10 @@ export class CheckpointGate {
   /** Static geometry: cairn and approach stones. */
   readonly group = new THREE.Group();
   readonly platforms: AnswerPlatform[] = [];
-  /** Colliders owned by this gate: four approach stones plus the four plinths. */
+  /** The rampart that makes answering compulsory. */
+  readonly barrier: CheckpointBarrier;
+  /** Colliders owned by this gate: the barrier blocks, the four approach stones
+   *  and the four plinths. Registered wholesale by the director. */
   readonly colliders: BoxCollider[] = [];
   /** Cairn position — the trigger point and the respawn anchor. */
   readonly markerPosition = new THREE.Vector3();
@@ -92,6 +106,11 @@ export class CheckpointGate {
     applyMaterial(cairn.group, cairn.lanternMaterial, this.lantern);
     this.pennant = cairn.pennant;
     this.group.add(cairn.group);
+
+    /* ---- the rampart. Built first so it is behind everything in the group. ---- */
+    this.barrier = new CheckpointBarrier(res.kit, index, 6100 + index * 211);
+    this.group.add(this.barrier.group);
+    for (const c of this.barrier.colliders) this.colliders.push(c);
 
     /* ---- approach stones: one per lane, straight in front of its plinth ---- */
     for (let slot = 0; slot < 4; slot++) {
@@ -184,6 +203,10 @@ export class CheckpointGate {
     this.armed = false;
     this.cleared = false;
     this.lanternTarget = 0.12;
+    // The gate closes again. Only ever called on a checkpoint that has NOT been
+    // cleared (a re-arm after death) or on a full restart, so a solved gate is
+    // never re-sealed behind the player.
+    this.barrier.close();
     for (let slot = 0; slot < 4; slot++) {
       this.platforms[slot].reset();
       this.platforms[slot].setAnswerTexture(board(this.question.answers[this.order[slot]]));
@@ -200,6 +223,9 @@ export class CheckpointGate {
     if (correct) {
       this.cleared = true;
       this.lanternTarget = 2.6;
+      // The way opens. Colliders drop on this frame, so the player standing on
+      // the plinth is never fenced in while the mesh is still animating.
+      this.barrier.open();
     }
   }
 
@@ -224,6 +250,7 @@ export class CheckpointGate {
   }
 
   update(dt: number, elapsed: number): void {
+    this.barrier.update(dt);
     for (const p of this.platforms) p.update(dt, elapsed);
     // Lantern warms up when the gate is solved; a cleared checkpoint should read
     // as solved from the far side of the bench.
@@ -237,6 +264,7 @@ export class CheckpointGate {
 
   dispose(): void {
     for (const p of this.platforms) p.dispose();
+    this.barrier.dispose();
     this.plate.dispose();
     this.lantern.dispose();
     this.group.clear();

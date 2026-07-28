@@ -225,8 +225,11 @@ export class PlatformKit {
     group.add(body);
 
     // Stepped skirt: a wider course of stone at the bottom of the visible part.
+    // Widened along the route only — a plinth is a plug in the checkpoint
+    // rampart, so anything that grows sideways just buries itself in the ice
+    // pillar next door.
     const skirt = new THREE.Mesh(
-      this.geo(new THREE.BoxGeometry(w + 0.44, 0.34, d + 0.44)),
+      this.geo(new THREE.BoxGeometry(w + 0.08, 0.34, d + 0.44)),
       this.stone,
     );
     skirt.position.y = -rise + 0.1;
@@ -273,7 +276,7 @@ export class PlatformKit {
       metalness: 0.1,
     });
     const rim = new THREE.Mesh(
-      this.geo(new THREE.BoxGeometry(w + 0.3, 0.13, d + 0.3)),
+      this.geo(new THREE.BoxGeometry(w + 0.06, 0.13, d + 0.3)),
       rimMaterial,
     );
     rim.position.y = -0.13;
@@ -290,7 +293,11 @@ export class PlatformKit {
       depthWrite: false,
       side: THREE.DoubleSide,
     });
-    const glow = new THREE.Mesh(this.geo(new THREE.PlaneGeometry(w * 2.1, d * 2.1)), glowMaterial);
+    // Narrow across the lane, long along it: rotated -90 about X the plane's
+    // width maps to world x and its height to world z, so this spills the halo
+    // out of the rampart's opening towards the approach instead of burying half
+    // of it inside the ice pillars either side.
+    const glow = new THREE.Mesh(this.geo(new THREE.PlaneGeometry(w * 1.02, d * 2.4)), glowMaterial);
     glow.rotation.x = -Math.PI / 2;
     glow.position.y = 0.035;
     glow.renderOrder = 2;
@@ -506,6 +513,88 @@ export class PlatformKit {
       t.castShadow = true;
       g.add(t);
     }
+    return g;
+  }
+
+  /* ---------------------------------------------------------------- */
+  /* Checkpoint barrier                                                */
+  /* ---------------------------------------------------------------- */
+
+  /**
+   * One block of the checkpoint rampart. Unlike every other piece in this kit
+   * this is deliberately NOT a landing surface, and it has to say so at a
+   * glance, because a player who reads it as a ledge will try to jump it and
+   * conclude the game is broken when they cannot.
+   *
+   * So it breaks the kit's own rule on purpose: the sérac spikes poke *above*
+   * y = 0 (the collider's top face). Nothing can ever stand up there — the crest
+   * is 4.8 m over the ground and the jump apex is 2.44 m — so there is no
+   * float/sink hazard, and a jagged crest reads as "wall" where a flat one reads
+   * as "step". The foot course of dark rock grounds it in the mountain and the
+   * snow cornice ties it to the terrain.
+   */
+  makeIceWallSection(
+    w: number,
+    h: number,
+    d: number,
+    seed: number,
+    spikes = 3,
+  ): THREE.Group {
+    const g = new THREE.Group();
+    const rand = mulberry32(seed);
+    const segs = Math.max(2, Math.min(10, Math.round(w / 1.4)));
+    const capH = 0.3;
+
+    const body = new THREE.Mesh(
+      this.geo(crustBox(w, Math.max(0.8, h - capH), d, seed + 1, 0.34, segs)),
+      this.ice,
+    );
+    body.position.y = -capH;
+    body.castShadow = body.receiveShadow = true;
+    g.add(body);
+
+    // Wind-loaded cornice along the crest. Top face exactly at y = 0.
+    const cap = new THREE.Mesh(
+      this.geo(crustBox(w + 0.14, capH, d + 0.22, seed + 2, 0.14, segs)),
+      this.snow,
+    );
+    cap.castShadow = cap.receiveShadow = true;
+    g.add(cap);
+
+    // Rock course at the foot: the rampart is founded on the mountain, not
+    // resting on the snow like a prop.
+    if (!this.lowTier) {
+      const foot = new THREE.Mesh(
+        this.geo(new THREE.BoxGeometry(w + 0.18, 0.8, d + 0.4)),
+        this.stone,
+      );
+      foot.position.y = -h + 0.4;
+      foot.receiveShadow = true;
+      g.add(foot);
+    }
+
+    // Séracs. One shared cone per block. Four gates' worth of rampart is a lot
+    // of small static meshes, so the mobile tier thins the crest out — the
+    // silhouette still reads as broken ice from the cornice displacement alone.
+    if (this.lowTier) spikes = Math.min(spikes, 2);
+    if (spikes > 0) {
+      const cone = this.geo(new THREE.ConeGeometry(0.4, 1.3, 4));
+      for (let i = 0; i < spikes; i++) {
+        const t = spikes === 1 ? 0.5 : i / (spikes - 1);
+        const m = new THREE.Mesh(cone, this.ice);
+        m.position.set(
+          (t - 0.5) * Math.max(0, w - 0.8),
+          0.34 + rand() * 0.34,
+          (rand() - 0.5) * d * 0.42,
+        );
+        m.rotation.y = rand() * 1.6;
+        m.rotation.z = (rand() - 0.5) * 0.2;
+        m.scale.set(0.78 + rand() * 0.5, 0.7 + rand() * 0.9, 0.78 + rand() * 0.5);
+        m.castShadow = true;
+        g.add(m);
+      }
+    }
+
     return g;
   }
 

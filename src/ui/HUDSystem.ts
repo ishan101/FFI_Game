@@ -264,7 +264,13 @@ export class HUDSystem implements System, HUDService {
   setProgress(checkpoint: number, total: number): void {
     this.total = Math.max(1, total);
     const done = Math.max(0, Math.min(checkpoint, this.total));
-    this.progressLabel.textContent = `Checkpoint ${Math.min(done + 1, this.total)} of ${this.total}`;
+    const at = Math.min(done + 1, this.total);
+    // Two forms, one visible: CSS picks the short one when the chip would
+    // otherwise be wider than the room left of the tool buttons. Both are plain
+    // numbers, and the honest full state lives on the aria-label below.
+    this.progressLabel.innerHTML =
+      `<span class="hud-progress-full">Checkpoint ${at} of ${this.total}</span>` +
+      `<span class="hud-progress-abbr">CP ${at}/${this.total}</span>`;
     this.progressEl.setAttribute('aria-label', `${done} of ${this.total} checkpoints cleared`);
     this.progressPips.innerHTML = Array.from({ length: this.total }, (_, i) => {
       const state = i < done ? 'is-done' : i === done ? 'is-active' : '';
@@ -470,6 +476,7 @@ export class HUDSystem implements System, HUDService {
   dispose(): void {
     for (const d of this.disposers) d();
     this.disposers.length = 0;
+    this.quiz.dispose();
     this.root.remove();
   }
 }

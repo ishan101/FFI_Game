@@ -21,17 +21,21 @@
 import * as THREE from 'three';
 import { damp, mulberry32, saturate, smoothstep } from '../core/noise';
 import type { BoxCollider, PlayerService } from '../core/types';
-import { PAD_D, PAD_W } from './layout';
+import {
+  BOARD_H,
+  BOARD_LIFT,
+  BOARD_POST_Z_OFFSET,
+  BOARD_TILT,
+  BOARD_W,
+  BOARD_Z,
+  PAD_D,
+  PAD_W,
+} from './layout';
 import type { PlatformKit, PlinthParts } from './platformKit';
 import { BOARD_GAIN } from './signage';
 
 /** Seconds the player must stay on a plinth before the answer is committed. */
 export const COMMIT_TIME = 0.38;
-
-const BOARD_W = 5.4;
-const BOARD_H = 2.0;
-/** Board bottom above the plinth's top face. */
-const BOARD_LIFT = 1.05;
 
 const RIM_IDLE = new THREE.Color(0xff9933);
 const RIM_COMMIT = new THREE.Color(0xffe9b0);
@@ -87,15 +91,28 @@ export class AnswerPlatform {
     this.parts = kit.makePlinth(PAD_W, PAD_D, o.rise, o.seed);
     this.root.add(this.parts.group);
 
-    // Board on the far edge, leaning towards the approach so the panel normal
-    // points at the player's eyeline rather than at the sky.
+    // BOARD PLACEMENT — see the BOARD_* notes in layout.ts.
+    //
+    // The board used to hang off the plinth's FAR (-Z) edge, 0.18 m clear of the
+    // stone. A PlaneGeometry faces +Z and the root carries no rotation, so it did
+    // face the approaching player — but it faced them from behind the obstacle,
+    // its two posts stood on thin air outside the footprint, and by the time the
+    // player was level with the cluster every board was tucked behind its own
+    // plinth. It is now on the APPROACH (+Z) edge, inside the footprint, lifted
+    // clear of the player's head and tilted down towards his eyeline.
     const board = kit.makeAnswerBoard(BOARD_W, BOARD_H, o.answerTexture, o.letterTexture);
     this.panel = board.panel;
-    const boardZ = -PAD_D / 2 - 0.18;
-    board.group.position.set(0, BOARD_LIFT + BOARD_H / 2, boardZ);
-    board.group.rotation.x = 0.13;
+    board.group.position.set(0, BOARD_LIFT + BOARD_H / 2, BOARD_Z);
+    board.group.rotation.x = BOARD_TILT;
     this.root.add(board.group);
-    this.root.add(this.positioned(kit.makeBoardPosts(BOARD_W * 0.52, BOARD_LIFT + 0.3), boardZ));
+    // Posts land on the plinth top (|x| = 1.04 against a half-width of 1.5) and
+    // stay standing after the rampart has sunk away.
+    this.root.add(
+      this.positioned(
+        kit.makeBoardPosts(BOARD_W * 0.52, BOARD_LIFT + BOARD_H * 0.86),
+        BOARD_Z + BOARD_POST_Z_OFFSET,
+      ),
+    );
 
     // Verdict stamp, hidden until answered, sat in front of the board's centre.
     this.stampMaterial = new THREE.MeshBasicMaterial({
@@ -105,9 +122,9 @@ export class AnswerPlatform {
       depthWrite: false,
       color: new THREE.Color(BOARD_GAIN, BOARD_GAIN, BOARD_GAIN),
     });
-    this.stamp = new THREE.Mesh(new THREE.PlaneGeometry(1.5, 1.5), this.stampMaterial);
-    this.stamp.position.set(BOARD_W * 0.28, BOARD_LIFT + BOARD_H / 2 + 0.05, boardZ + 0.12);
-    this.stamp.rotation.x = 0.13;
+    this.stamp = new THREE.Mesh(new THREE.PlaneGeometry(1.05, 1.05), this.stampMaterial);
+    this.stamp.position.set(BOARD_W * 0.3, BOARD_LIFT + BOARD_H / 2 + 0.02, BOARD_Z + 0.14);
+    this.stamp.rotation.x = BOARD_TILT;
     this.stamp.renderOrder = 4;
     this.stamp.visible = false;
     this.root.add(this.stamp);
@@ -148,8 +165,15 @@ export class AnswerPlatform {
       this.fx.add(m);
     }
 
+    // The plinth is a PLUG in the barrier, not just a landing pad: it has to be
+    // solid from the side across the whole opening, and the bench floor undulates
+    // by up to ~0.55 m, so the body runs well below the sampled ground rather
+    // than only as deep as its own rise. If this box is ever shallower than the
+    // snow beside it the player can walk through the opening without jumping,
+    // which is the entire bug this gate exists to close.
+    const skirt = Math.max(2.6, o.rise + 1.4);
     this.collider = {
-      min: new THREE.Vector3(o.origin.x - PAD_W / 2, o.origin.y - Math.max(1.2, o.rise), o.origin.z - PAD_D / 2),
+      min: new THREE.Vector3(o.origin.x - PAD_W / 2, o.origin.y - skirt, o.origin.z - PAD_D / 2),
       max: new THREE.Vector3(o.origin.x + PAD_W / 2, o.origin.y, o.origin.z + PAD_D / 2),
       surface: 'rock',
       enabled: true,

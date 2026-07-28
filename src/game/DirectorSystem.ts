@@ -41,9 +41,14 @@ import {
   ARM_RADIUS_Z,
   CHECKPOINT_COUNT,
   CHECKPOINT_Z,
+  MAX_JUMP_RISE,
   SAFETY_FRACTION,
   SPAWN_LEAD_Z,
   auditCourse,
+  auditGateSeal,
+  auditOnRoute,
+  auditRouteOrder,
+  auditStagingClearance,
 } from './layout';
 import { PlatformKit } from './platformKit';
 import { CHEERS, CORRECTION_TITLE, QUIZ } from './quiz';
@@ -167,7 +172,8 @@ export class DirectorSystem implements System, GameDirectorService, DirectorInte
     return tex;
   }
 
-  /** Prints every authored jump against what the controller can actually do. */
+  /** Prints every authored jump against what the controller can actually do,
+   *  plus the four structural invariants of the level. */
   private logAudit(): void {
     const rows = auditCourse();
     const worst = rows.reduce((a, b) => (b.load > a.load && Number.isFinite(b.load) ? b : a), rows[0]);
@@ -179,6 +185,50 @@ export class DirectorSystem implements System, GameDirectorService, DirectorInte
     console.info(
       `[director] ${rows.length} authored jumps, worst load ${(worst.load * 100) | 0}% ` +
         `(${worst.label}), limit ${SAFETY_FRACTION * 100}%`,
+    );
+
+    // 1. Is the gate actually sealed? An open lane means the quiz is optional.
+    for (let cp = 0; cp < CHECKPOINT_COUNT; cp++) {
+      const s = auditGateSeal(cp);
+      if (s.openSamples > 0) {
+        console.error(
+          `[director] cp${cp} GATE NOT SEALED: ${s.openSamples} open samples, first at x=${s.openAt[0]}`,
+        );
+      }
+      if (s.minPillarOverPlinth <= MAX_JUMP_RISE) {
+        console.error(
+          `[director] cp${cp} plinths are chainable: pillar crest only ` +
+            `${s.minPillarOverPlinth.toFixed(2)}m over a plinth top (apex ${MAX_JUMP_RISE.toFixed(2)}m)`,
+        );
+      }
+      console.info(
+        `[director] cp${cp} gate sealed across +/-${s.sampledHalfWidth}m ` +
+          `(${s.boxes} blocks, ${s.visibleBoxes} modelled), crest +${s.minCrestOverGround.toFixed(2)}m, ` +
+          `pillar over plinth +${s.minPillarOverPlinth.toFixed(2)}m`,
+      );
+    }
+
+    // 2. Does the route run the way the player walks it?
+    for (const r of auditRouteOrder()) {
+      if (!r.ordered) {
+        console.error(
+          `[director] cp${r.checkpoint} laid out backwards: marker ${r.markerZ}, ` +
+            `launch ${r.launchZ.toFixed(1)}, answers ${r.answerZ}`,
+        );
+      }
+    }
+
+    // 3. Is any traversal scenery standing in a checkpoint's staging area?
+    for (const c of auditStagingClearance()) {
+      console.warn(
+        `[director] seg${c.segment} ${c.kind} #${c.index} intrudes ${c.overlap.toFixed(2)}m ` +
+          `into cp${c.checkpoint} staging (x=${c.x.toFixed(1)}, z=${c.z.toFixed(1)})`,
+      );
+    }
+    const onRoute = auditOnRoute();
+    console.info(
+      `[director] traversal course stays within |x| <= ${onRoute.maxAbsX.toFixed(2)}m ` +
+        `of the route centre (widest: ${onRoute.worst})`,
     );
   }
 
@@ -331,6 +381,9 @@ export class DirectorSystem implements System, GameDirectorService, DirectorInte
     }
 
     this.checkpointIndex = Math.min(gate.index + 1, this.totalCheckpoints);
+    // The rampart gives way (gate.resolve already dropped its colliders). A puff
+    // of spindrift sells the collapse and draws the eye to the opening route.
+    services.get('weather')?.burst(gate.barrier.centre, 1);
     const hud = services.get('hud');
     events.emit('quiz:hide', undefined);
     hud?.hideQuestion();

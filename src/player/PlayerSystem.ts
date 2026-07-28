@@ -20,6 +20,13 @@ const COYOTE_TIME = 0.12;
 /** Jump requested slightly before landing is remembered this long. */
 const JUMP_BUFFER = 0.14;
 const TERMINAL_VELOCITY = -55;
+/** Velocity smoothing rates (lambda, 1/s). Target speeds are NOT affected. */
+const GROUND_ACCEL = 11.5;
+const AIR_ACCEL = 3.5;
+/** Barely-there air drag: enough to settle a drift, not enough to shorten a jump. */
+const AIR_DRAG = 0.15;
+/** How long the `land` recovery state is held once he is standing still. */
+const LAND_RECOVER = 0.12;
 
 /**
  * Kinematic capsule character controller.
@@ -54,6 +61,8 @@ export class PlayerSystem implements System, PlayerService {
   /** Peak downward speed of the current fall, for landing impact strength. */
   private fallSpeed = 0;
   private standingOn: BoxCollider | null = null;
+  /** Countdown on the `land` recovery state so it can never stick. */
+  private landTimer = 0;
 
   init(ctx: GameContext): void {
     const terrain = ctx.services.need('terrain');
@@ -82,13 +91,26 @@ export class PlayerSystem implements System, PlayerService {
     this.fallSpeed = 0;
     this.state = 'idle';
     this.gait = 0;
+    this.landTimer = 0;
+    this.jumpBuffer = 0;
+    this.coyote = 0;
+    this.stepDistance = 0;
+    // Rebase the fall-death reference, or a teleport that moves him a long way
+    // downhill (restart from the summit) reads as a 55 m plunge on frame one.
+    this.lastGroundY = p.y;
   }
 
   setControlEnabled(enabled: boolean): void {
     this.controlEnabled = enabled;
     if (!enabled) {
+      // Kill the motion AND the queued intent. `controlEnabled` gates the wish
+      // vector, which is the single place keyboard and virtual-stick input both
+      // arrive, so the on-screen stick is disarmed by the same switch; clearing
+      // the buffers stops a held jump from firing the moment control returns.
       this.velocity.x = 0;
       this.velocity.z = 0;
+      this.jumpBuffer = 0;
+      this.coyote = 0;
     }
   }
 
@@ -99,7 +121,7 @@ export class PlayerSystem implements System, PlayerService {
   kill(reason: 'wrong-answer' | 'fall'): void {
     if (this.state === 'dead') return;
     this.state = 'dead';
-    this.controlEnabled = false;
+    this.setControlEnabled(false);
     this.velocity.set(0, 0, 0);
     this.ctx?.events.emit('player:died', { reason });
   }
@@ -127,7 +149,16 @@ export class PlayerSystem implements System, PlayerService {
       _fwd.y = 0;
       if (_fwd.lengthSq() < 1e-5) _fwd.set(0, 0, -1);
       _fwd.normalize();
-      _right.set(_fwd.z, 0, -_fwd.x);
+      // RIGHT-HAND DERIVATION — DO NOT "SIMPLIFY" THIS.
+      // right = cross(forward, up) with up = +Y:
+      //   cross(f, (0,1,0)) = (f.y*0 - f.z*1, f.z*0 - f.x*0, f.x*1 - f.y*0)
+      //                     = (-f.z, 0, f.x)
+      // Sanity check: camera looking down -Z gives f = (0,0,-1), so
+      // right = (1,0,0) — world +X, which is screen right. Pressing D
+      // (moveX = +1) therefore moves the boy screen-right, as it must.
+      // The previous code was (f.z, 0, -f.x), the exact negation, which is
+      // why left/right were swapped.
+      _right.set(-_fwd.z, 0, _fwd.x);
 
       wishX = _right.x * input.moveX + _fwd.x * input.moveY;
       wishZ = _right.z * input.moveX + _fwd.z * input.moveY;
@@ -143,18 +174,44 @@ export class PlayerSystem implements System, PlayerService {
 
     // Air control is intentionally reduced but not zero: total air control feels
     // floaty, zero air control makes precision platforming feel punishing.
-    const accel = this.grounded ? 46 : 14;
-    this.velocity.x = damp(this.velocity.x, wishX * targetSpeed, accel / 4, dt);
-    this.velocity.z = damp(this.velocity.z, wishZ * targetSpeed, accel / 4, dt);
+    //
+    // The target speed is identical on the ground and in the air, so the
+    // achievable jump arc (and therefore every authored gap) is unchanged. What
+    // differs is how fast we converge on it — and, critically, that releasing
+    // the stick mid-air no longer damps the horizontal velocity towards ZERO.
+    // It used to: `targetSpeed` collapses to 0 with no input, and at lambda 3.5
+    // over a ~0.9 s hop that erased ~95% of the run-up, so any momentary key
+    // release dropped the boy vertically into the gap. Momentum is now carried
+    // through the arc with only a whisper of drag, which is what the level's
+    // "reach = speed * airtime" budget already assumes.
+    if (this.grounded) {
+      this.velocity.x = damp(this.velocity.x, wishX * targetSpeed, GROUND_ACCEL, dt);
+      this.velocity.z = damp(this.velocity.z, wishZ * targetSpeed, GROUND_ACCEL, dt);
+    } else if (intent > 0.05) {
+      this.velocity.x = damp(this.velocity.x, wishX * targetSpeed, AIR_ACCEL, dt);
+      this.velocity.z = damp(this.velocity.z, wishZ * targetSpeed, AIR_ACCEL, dt);
+    } else {
+      this.velocity.x = damp(this.velocity.x, 0, AIR_DRAG, dt);
+      this.velocity.z = damp(this.velocity.z, 0, AIR_DRAG, dt);
+    }
 
     if (intent > 0.05) {
+      // CharacterSystem reads facing as forward = (sin(yaw), 0, cos(yaw)), i.e.
+      // yaw 0 faces +Z, and three.js `rotation.y = yaw` maps +Z to exactly that
+      // vector. atan2(wishX, wishZ) is therefore the yaw whose forward IS the
+      // wish direction: sin(yaw) = wishX, cos(yaw) = wishZ. He faces where he
+      // runs, and the spawn yaw of PI faces (0,0,-1) — down the route.
       const targetYaw = Math.atan2(wishX, wishZ);
       this.yaw = dampAngle(this.yaw, targetYaw, 12, dt);
     }
 
     /* ---- jump with coyote time + input buffering ---- */
     this.coyote = this.grounded ? COYOTE_TIME : Math.max(0, this.coyote - dt);
-    if (input.jumpPressed) this.jumpBuffer = JUMP_BUFFER;
+    this.landTimer = Math.max(0, this.landTimer - dt);
+    // The buffer only ever fills from a real press, and only while the player
+    // actually has control — otherwise a jump mashed during the finale or the
+    // death slow-mo fires the instant control comes back.
+    if (input.jumpPressed && this.controlEnabled) this.jumpBuffer = JUMP_BUFFER;
     else this.jumpBuffer = Math.max(0, this.jumpBuffer - dt);
 
     if (this.controlEnabled && this.jumpBuffer > 0 && this.coyote > 0) {
@@ -162,6 +219,7 @@ export class PlayerSystem implements System, PlayerService {
       this.grounded = false;
       this.coyote = 0;
       this.jumpBuffer = 0;
+      this.landTimer = 0;
       this.state = 'jump';
       ctx.events.emit('player:jump', undefined);
     }
@@ -221,11 +279,17 @@ export class PlayerSystem implements System, PlayerService {
     }
 
     if (this.position.y <= supportY) {
+      // Push out of the surface either way, but only *stand* on it when he is
+      // not still rising. Take-off up a steep ramp used to re-ground the capsule
+      // on the very step it left, which swallowed the jump and stamped the
+      // 'jump' state back to 'walk'.
       this.position.y = supportY;
-      if (this.velocity.y < 0) this.velocity.y = 0;
-      this.grounded = true;
-      this.groundSurface = supportSurface;
-      this.standingOn = supportCollider;
+      if (this.velocity.y <= 0.5) {
+        if (this.velocity.y < 0) this.velocity.y = 0;
+        this.grounded = true;
+        this.groundSurface = supportSurface;
+        this.standingOn = supportCollider;
+      }
     }
 
     /* ---- landing / airborne bookkeeping ---- */
@@ -241,6 +305,10 @@ export class PlayerSystem implements System, PlayerService {
       this.airTime = 0;
       this.fallSpeed = 0;
       this.state = 'land';
+      // `land` is a strictly time-boxed recovery blip. It is cleared by the
+      // timer below no matter what, and it is overwritten immediately by
+      // walk/run if he is still moving, so it cannot become a sticky state.
+      this.landTimer = LAND_RECOVER;
       if (this.standingOn?.onLand) this.standingOn.onLand(this);
     }
 
@@ -260,7 +328,16 @@ export class PlayerSystem implements System, PlayerService {
           terrain.deform?.(this.position.x, this.position.z, 0.42, 0.09);
           this.nextFoot = this.nextFoot === 'l' ? 'r' : 'l';
         }
-      } else if (this.state === 'walk' || this.state === 'run' || this.state === 'land') {
+      } else if (this.state === 'land') {
+        // Standing still after a landing: hold the recovery for a beat, then
+        // fall through to idle. Bounded by construction.
+        if (this.landTimer <= 0) {
+          this.state = 'idle';
+          this.gait = 0;
+        } else {
+          this.gait = 0;
+        }
+      } else if (this.state === 'walk' || this.state === 'run') {
         this.state = 'idle';
         this.gait = 0;
       }
