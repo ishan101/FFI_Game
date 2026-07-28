@@ -9,7 +9,8 @@
  * --------------------------------------
  *  - Four checkpoints. Four obstacles at each, one candidate answer per obstacle.
  *  - Land on the obstacle carrying the correct answer to continue.
- *  - Land on a wrong one and you die, respawning at the PREVIOUS checkpoint.
+ *  - Land on a wrong one and you die, respawning just PAST the previous
+ *    checkpoint's gate — see `retryPoint()`.
  *  - Clear checkpoint 4 and the flagpole appears.
  *
  * WHAT IS AND IS NOT LETHAL
@@ -20,10 +21,11 @@
  * and a retry. This is an educational game for families: the punishment is for
  * being wrong about history, not for being bad at platforming.
  *
- * A wrong answer sends the player back one checkpoint, as the brief asks, which
- * means re-walking one segment of the course. Falling off the mountain is not a
- * knowledge failure, so it returns you to the checkpoint you are working on
- * instead — the harsher rule only applies to the thing the game is teaching.
+ * A wrong answer costs one traversal segment, as the brief asks: the player is put
+ * back on the far side of the previous checkpoint's already-opened gate and has to
+ * climb the segment again. It never costs a question they have already answered
+ * correctly. Falling off the mountain is not a knowledge failure, so it returns
+ * you to the approach of the checkpoint you are working on instead.
  *
  * COMMIT, NOT CONTACT
  * -------------------
@@ -44,29 +46,30 @@ import {
   BOARD_W,
   CHECKPOINT_COUNT,
   CHECKPOINT_Z,
-  GANTRY_H,
-  GANTRY_W,
   MAX_AUTHORED_STEP_UP,
   MAX_JUMP_RISE,
+  PLAYER_RADIUS,
   SAFETY_FRACTION,
   SPAWN_LEAD_Z,
   allBands,
   auditBandSeal,
   auditCourse,
+  auditDifficulty,
   auditGateSeal,
   auditOnRoute,
+  auditRetryPoints,
   auditRouteOrder,
   auditStagingClearance,
+  retryZ,
 } from './layout';
 import { PlatformKit } from './platformKit';
 import { CHEERS, CORRECTION_TITLE, QUIZ } from './quiz';
 import {
   BOARD_TEX_ASPECT,
-  GANTRY_TEX_ASPECT,
   makeAnswerBoardTexture,
-  makeApproachSignTexture,
   makeLetterTexture,
   makeVerdictTexture,
+  makeWaySignTexture,
 } from './signage';
 import { TraversalCourse } from './traversal';
 
@@ -94,10 +97,11 @@ export class DirectorSystem implements System, GameDirectorService, DirectorInte
 
   /** Answer-board textures, shared by answer text across the whole run. */
   private boards = new Map<string, THREE.Texture>();
+  /** Route-plate textures for the small signposts at the cairns. */
+  private plates = new Map<string, THREE.Texture>();
   private letters: THREE.Texture[] = [];
   private verdict!: { correct: THREE.Texture; wrong: THREE.Texture };
   private boardScale = 1;
-  private signScale = 1;
   /** Seconds the player has been grounded inside the arming volume. */
   private armDwell = 0;
   /** Checkpoint whose approach toast has already played. */
@@ -143,7 +147,6 @@ export class DirectorSystem implements System, GameDirectorService, DirectorInte
     // Sixteen answer boards live in the world at once; the mobile tier renders
     // them at 62% so the atlas cost stays reasonable while still resolving type.
     this.boardScale = ctx.quality.tier === 'mobile' ? 0.78 : 1;
-    this.signScale = ctx.quality.tier === 'mobile' ? 0.7 : 1;
     for (let slot = 0; slot < 4; slot++) {
       this.letters.push(makeLetterTexture(slot, ctx.quality.anisotropy));
     }
@@ -163,7 +166,7 @@ export class DirectorSystem implements System, GameDirectorService, DirectorInte
       letters: this.letters,
       verdict: this.verdict,
       board: (a) => this.boardTexture(a),
-      approachSign: (q, a) => makeApproachSignTexture(q, a, ctx.quality.anisotropy, this.signScale),
+      wayPlate: (label) => this.plateTexture(label),
       height: (x, z) => terrain.height(x, z),
       anisotropy: ctx.quality.anisotropy,
     };
@@ -190,6 +193,16 @@ export class DirectorSystem implements System, GameDirectorService, DirectorInte
     if (!tex) {
       tex = makeAnswerBoardTexture(answer, this.ctx.quality.anisotropy, this.boardScale);
       this.boards.set(answer, tex);
+    }
+    return tex;
+  }
+
+  /** One route plate per distinct wording, shared by all four checkpoints. */
+  private plateTexture(label: string): THREE.Texture {
+    let tex = this.plates.get(label);
+    if (!tex) {
+      tex = makeWaySignTexture(label, this.ctx.quality.anisotropy);
+      this.plates.set(label, tex);
     }
     return tex;
   }
@@ -284,11 +297,70 @@ export class DirectorSystem implements System, GameDirectorService, DirectorInte
           `${BOARD_TEX_ASPECT.toFixed(4)} — the answers are stretched`,
       );
     }
-    const gantryAspect = GANTRY_W / GANTRY_H;
-    if (Math.abs(gantryAspect - GANTRY_TEX_ASPECT) > 0.02) {
-      console.error(
-        `[director] approach sign aspect ${gantryAspect.toFixed(4)} != texture ` +
-          `${GANTRY_TEX_ASPECT.toFixed(4)} — the question is stretched`,
+
+    // 6. The difficulty curve. Three segments that play identically was the
+    //    play-tester's third complaint; these are the numbers that say they no
+    //    longer do, and that the escalation goes the right way.
+    const diff = auditDifficulty();
+    for (const d of diff) {
+      console.info(
+        `[director] seg${d.segment} "${d.name}": ${d.obstacles} obstacles / ${d.bands} bands, ` +
+          `worst jump ${(d.maxLoad * 100) | 0}% of walk reach, landings ` +
+          `${d.minLandingW === Infinity ? '-' : d.minLandingW.toFixed(1)}x${d.minLandingD.toFixed(1)}m, ` +
+          `longest gap ${d.maxGap.toFixed(2)}m, ${d.maxChain} jump(s) without rest, ` +
+          `lateral shift ${d.maxLateralShift.toFixed(1)}m, rise spread ${d.riseVariance.toFixed(2)}m`,
+      );
+      if (d.maxLoad >= SAFETY_FRACTION) {
+        console.error(
+          `[director] seg${d.segment} has a jump at ${(d.maxLoad * 100) | 0}% of the walking ` +
+            `player's reach, past the ${SAFETY_FRACTION * 100}% limit`,
+        );
+      }
+    }
+    // Five independent knobs, every one of which must move the hard way from one
+    // segment to the next: more jumps, narrower landings, longer committed gaps,
+    // more jumps chained with no rest, and a higher fraction of the walking
+    // player's reach.
+    for (let i = 1; i < diff.length; i++) {
+      const a = diff[i - 1];
+      const b = diff[i];
+      const fails: string[] = [];
+      if (b.bands <= a.bands) fails.push('jumps');
+      if (b.minLandingD >= a.minLandingD) fails.push('landing depth');
+      if (b.minLandingW > a.minLandingW) fails.push('landing width');
+      if (b.maxChain <= a.maxChain) fails.push('jumps without rest');
+      if (b.maxGap <= a.maxGap) fails.push('longest gap');
+      if (b.maxLoad <= a.maxLoad) fails.push('hardest jump');
+      if (fails.length) {
+        console.error(
+          `[director] difficulty does not escalate from seg${a.segment} to seg${b.segment}: ` +
+            fails.join(', '),
+        );
+      }
+    }
+    // Nothing may ask for a step-up the walking player cannot make with margin.
+    for (const r of rows) {
+      if (r.riseLoad > 1) {
+        console.error(
+          `[director] step-up over budget: ${r.label} rise=${r.rise.toFixed(2)}m ` +
+            `(limit ${MAX_AUTHORED_STEP_UP.toFixed(2)}m)`,
+        );
+      }
+    }
+
+    // 7. Where a wrong answer puts you. The play-tester was sent back past a gate
+    //    he had already solved and made to re-answer it.
+    for (const r of auditRetryPoints()) {
+      if (!r.pastGate || !r.clearOfCourse || r.clearOfGate <= PLAYER_RADIUS + 0.5) {
+        console.error(
+          `[director] failing cp${r.failed} respawns at z=${r.z.toFixed(1)}, which is not ` +
+            `clear ground past the previous gate (clearance ${r.clearOfGate.toFixed(2)}m)`,
+        );
+      }
+      console.info(
+        `[director] failing cp${r.failed} -> z=${r.z.toFixed(1)} ` +
+          `(${r.failed === 0 ? 'level start' : `${r.clearOfGate.toFixed(1)}m past cp${r.failed - 1}'s gate, ` +
+            `${Math.max(0, r.segmentAhead).toFixed(0)}m of route to re-run`})`,
       );
     }
   }
@@ -297,6 +369,12 @@ export class DirectorSystem implements System, GameDirectorService, DirectorInte
   /* GameDirectorService                                              */
   /* ---------------------------------------------------------------- */
 
+  /**
+   * The STAGING point for a checkpoint: a little before its cairn, facing up the
+   * route. The cold-boot spawn, the restart spawn, and where a fall puts you.
+   * The capture harness derives the flagpole position from `spawnPoint(3)`, so the
+   * meaning of this method is deliberately unchanged.
+   */
   spawnPoint(index: number): { position: THREE.Vector3; yaw: number } {
     const terrain = this.ctx.services.need('terrain');
     const i = THREE.MathUtils.clamp(index, 0, CHECKPOINT_COUNT - 1);
@@ -305,13 +383,36 @@ export class DirectorSystem implements System, GameDirectorService, DirectorInte
     return { position: new THREE.Vector3(0, terrain.height(0, z), z), yaw: Math.PI };
   }
 
+  /**
+   * Where a WRONG ANSWER at checkpoint `failed` puts the player: on the far
+   * (uphill) side of checkpoint `failed - 1`'s gate — past its plinths, past its
+   * rampart, on open route floor, facing up the mountain — so the traversal
+   * segment is still to be run but the question that was already answered
+   * correctly is not asked again. Failing the first checkpoint goes back to the
+   * level start, because there is no previous gate.
+   *
+   * This is the fix for the play-tester's second report: the old code respawned at
+   * `spawnPoint(failed - 1)`, which is 12 m in FRONT of the previous cairn, i.e.
+   * on the near side of a gate he had already solved.
+   */
+  retryPoint(failed: number): { position: THREE.Vector3; yaw: number } {
+    const terrain = this.ctx.services.need('terrain');
+    if (failed <= 0) return this.spawnPoint(0);
+    const z = retryZ(Math.min(failed, CHECKPOINT_COUNT) - 1);
+    // x = 0 is the route centre, between lanes B and C. The gate geometry is all
+    // confined to answerZ +/- PAD_D/2 and RETRY_CLEAR_Z puts this clear of it, so
+    // there is no collider here to spawn inside.
+    return { position: new THREE.Vector3(0, terrain.height(0, z), z), yaw: Math.PI };
+  }
+
   respawn(): void {
-    // A wrong answer costs a checkpoint, per the brief. A fall does not.
-    const target =
+    // A wrong answer costs the traversal segment you just walked; a fall does not
+    // cost anything but the walk back to the gate you are working on.
+    const spawn =
       this.deathReason === 'wrong-answer'
-        ? Math.max(0, this.checkpointIndex - 1)
-        : this.checkpointIndex;
-    this.respawnAt(target);
+        ? this.retryPoint(this.checkpointIndex)
+        : this.spawnPoint(this.checkpointIndex);
+    this.respawnAt(spawn);
   }
 
   restart(): void {
@@ -337,7 +438,7 @@ export class DirectorSystem implements System, GameDirectorService, DirectorInte
     events.emit('quiz:hide', undefined);
     // No re-arm: the gates were just reset to their cold-boot shuffle, so run
     // two lays out exactly like run one for the capture harness.
-    this.respawnAt(0, { rearm: false, afterDeath: false });
+    this.respawnAt(this.spawnPoint(0), { rearm: false, afterDeath: false });
     services.get('audio')?.music('explore', 2);
   }
 
@@ -364,7 +465,10 @@ export class DirectorSystem implements System, GameDirectorService, DirectorInte
     }
   }
 
-  private respawnAt(index: number, opts: { rearm?: boolean; afterDeath?: boolean } = {}): void {
+  private respawnAt(
+    spawn: { position: THREE.Vector3; yaw: number },
+    opts: { rearm?: boolean; afterDeath?: boolean } = {},
+  ): void {
     const rearm = opts.rearm ?? true;
     const afterDeath = opts.afterDeath ?? true;
     const { events, services, time } = this.ctx;
@@ -374,7 +478,6 @@ export class DirectorSystem implements System, GameDirectorService, DirectorInte
     this.timeRecover = 0;
     this.respawnTimer = -1;
 
-    const spawn = this.spawnPoint(index);
     player.teleport(spawn.position, spawn.yaw);
     player.setControlEnabled(true);
     player.setState('idle');
@@ -438,7 +541,7 @@ export class DirectorSystem implements System, GameDirectorService, DirectorInte
     if (this.approachAnnounced !== gate.index) {
       this.approachAnnounced = gate.index;
       ctx.services.get('hud')?.toast(
-        `Checkpoint ${gate.index + 1} ahead \u2014 read the sign, then jump onto the right answer`,
+        `Checkpoint ${gate.index + 1} ahead \u2014 read the question, then jump onto the right answer`,
         3200,
       );
       ctx.services.get('audio')?.music('tension', 2);
@@ -570,6 +673,8 @@ export class DirectorSystem implements System, GameDirectorService, DirectorInte
     this.course?.dispose();
     for (const t of this.boards.values()) t.dispose();
     this.boards.clear();
+    for (const t of this.plates.values()) t.dispose();
+    this.plates.clear();
     for (const t of this.letters) t.dispose();
     this.verdict?.correct.dispose();
     this.verdict?.wrong.dispose();

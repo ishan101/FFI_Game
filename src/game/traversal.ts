@@ -51,6 +51,8 @@ const PLUG_COLLIDER_DEPTH = 2.8;
 /** Route distance before a band at which its wands and signpost stand. */
 const WAND_LEAD = 4.6;
 const SIGN_LEAD = 6.4;
+/** Lateral position of a signpost: off the walking line and off every lane. */
+const SIGN_X = -11.5;
 /** A signpost is only planted at the head of a cluster: three staircase steps
  *  3.8 m apart do not need three signs. */
 const CLUSTER_GAP = 9;
@@ -82,9 +84,13 @@ export class TraversalCourse {
     this.group.name = 'traversal';
     this.segments = buildCourse();
 
+    // One plate per crossing MECHANIC, because the three now play differently and
+    // the sign is where that gets taught: hop the crest, find the open lane, or
+    // commit to the leap.
     const stepSign = makeWaySignTexture('JUMP UP', anisotropy);
-    const gateSign = makeWaySignTexture('LAND ON A LEDGE', anisotropy);
-    this.ownTex.push(stepSign, gateSign);
+    const notchSign = makeWaySignTexture('OPEN LANE', anisotropy);
+    const leapSign = makeWaySignTexture('LEAP THE GAP', anisotropy);
+    this.ownTex.push(stepSign, notchSign, leapSign);
 
     for (const seg of this.segments) {
       let prevZ = Infinity;
@@ -126,17 +132,26 @@ export class TraversalCourse {
           this.crossingWands(kit, 0, band.z + WAND_LEAD);
         } else {
           for (let i = 0; i < band.plugs.length; i++) {
-            this.buildPlug(kit, band, band.plugs[i], seg.index, surface);
-            this.buildLaunch(kit, band, band.launches[i], seg.index);
-            this.crossingWands(kit, band.plugs[i].x, band.launches[i].z + WAND_LEAD);
+            const plug = band.plugs[i];
+            // A NOTCH gate has no approach stone: the crossing is a step-up from
+            // the snow and the challenge is being in the open lane at all.
+            const launch = band.launches[i] as PlatformSpec | undefined;
+            this.buildPlug(kit, band, plug, seg.index, surface);
+            if (launch) this.buildLaunch(kit, band, launch, seg.index);
+            this.crossingWands(kit, plug.x, (launch?.z ?? plug.z + plug.d / 2) + WAND_LEAD);
           }
         }
 
         /* ---- signpost at the head of each cluster ---- */
         if (prevZ - band.z > CLUSTER_GAP) {
           const signZ = band.z + SIGN_LEAD + (band.style === 'gate' ? 4 : 0);
-          const sign = kit.makeWaySign(band.style === 'gate' ? gateSign : stepSign);
-          sign.position.set(-3.9, terrainHeight(-3.9, signZ), signZ);
+          const plate =
+            band.style === 'step' ? stepSign : band.launches.length > 0 ? leapSign : notchSign;
+          const sign = kit.makeWaySign(plate);
+          // Well off the walking line: the lanes of a gate band can sit as far out
+          // as 8.4 m, and a post standing in a lane reads as an obstacle.
+          sign.position.set(SIGN_X, terrainHeight(SIGN_X, signZ), signZ);
+          sign.rotation.y = -0.22;
           this.group.add(sign);
         }
         prevZ = band.z;

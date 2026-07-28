@@ -30,6 +30,23 @@
  *         jump button never pressed, and assert nobody gets through.
  *      c. crossing: walk (no sprint — TouchControls has no sprint button) into
  *         each cluster mashing jump, and assert the player DOES get through.
+ *   4. THE FULL PLAYTHROUGH — nobody had ever verified the game is finishable.
+ *      An autopilot drives the real bundle with the virtual stick and jump button
+ *      from the cold-boot spawn to the summit: four checkpoints answered by
+ *      landing on the correct plinth, all three traversal segments crossed at
+ *      WALKING pace, the flagpole climbed and the flag hoisted. It asserts
+ *      `flag:hoisted` and `game:completed` actually fire.
+ *      The same run deliberately fails checkpoint 2 on the way and asserts the
+ *      new respawn rule: the player must land just PAST checkpoint 1's gate (not
+ *      before it), checkpoint 1 must stay open, and checkpoint 2 must re-arm with
+ *      the correct answer in a different lane.
+ *      The autopilot steers by projecting its desired world direction onto the
+ *      CAMERA basis, exactly as a human reading the screen does, so a camera that
+ *      rotates the movement basis at a checkpoint is not a way for this test to
+ *      accidentally pass.
+ *   5. THE AUTHORED-GEOMETRY AUDITS — the page is loaded with `debug=1`, so the
+ *      director prints its seal/jump-budget/difficulty/respawn audits, and any
+ *      `[director]` console error fails the run.
  *
  * Usage: node tools/playtest.mjs [--tier=high] [--port=4200]
  */
@@ -49,11 +66,23 @@ const TIER = args.get('tier') ?? 'high';
    Kept literal on purpose: if these drift from the source the test should FAIL
    loudly rather than silently follow the code it is meant to be checking. */
 const CHECKPOINT_Z = -70;
+const CHECKPOINT_SPACING = 150;
+const CP_Z = [0, 1, 2, 3].map((i) => CHECKPOINT_Z - i * CHECKPOINT_SPACING);
 const ANSWER_OFFSET_Z = -26;
 const GATE_Z = CHECKPOINT_Z + ANSWER_OFFSET_Z; // -96
 const LANE_SPACING = 4.8;
 const LANES = [0, 1, 2, 3].map((s) => (s - 1.5) * LANE_SPACING);
 const PAD_RISE = 1.25;
+const PAD_D = 3.0;
+/** layout.ts RETRY_CLEAR_Z: how far past a cleared gate a wrong answer respawns. */
+const RETRY_CLEAR_Z = 3.2;
+const retryZ = (cp) => CP_Z[cp] + ANSWER_OFFSET_Z - PAD_D / 2 - RETRY_CLEAR_Z;
+/** layout.ts POLE_X / POLE_Z. */
+const POLE_X = 0;
+const POLE_Z = -556;
+/** Number of traversal bands the course authors. Literal on purpose: if the
+ *  course changes shape this test should be re-read, not silently follow it. */
+const EXPECTED_BANDS = 24;
 /** Walkable corridor half-width (CORRIDOR_FLAT) plus margin up the flanks. */
 const SWEEP_HALF_X = 45;
 /** Lateral offsets used for the motion tests. Covers the route line, the whole
@@ -85,8 +114,18 @@ const browser = await chromium.launch({
 });
 const page = await browser.newPage({ viewport: { width: 640, height: 400 } });
 const errors = [];
+/** `debug=1` makes the director print its authored-geometry audits. An audit
+ *  console.error is a level-design bug and fails this run. */
+const auditErrors = [];
+const auditInfo = [];
 page.on('pageerror', (e) => errors.push(String(e)));
-await page.goto(`http://127.0.0.1:${PORT}/?capture=1&q=${TIER}`, { waitUntil: 'load' });
+page.on('console', (m) => {
+  const t = m.text();
+  if (!t.includes('[director]')) return;
+  if (m.type() === 'error') auditErrors.push(t);
+  else auditInfo.push(t);
+});
+await page.goto(`http://127.0.0.1:${PORT}/?capture=1&debug=1&q=${TIER}`, { waitUntil: 'load' });
 await page.waitForFunction('window.__game && window.__game.ready === true', null, { timeout: 300_000 });
 
 /** Physics does not need pixels. The engine draws through PostFXService every
@@ -486,6 +525,277 @@ for (const c of clusters) {
   );
 }
 
+/* ------------------------------------------------------------------ */
+/* 3. FULL PLAYTHROUGH — cold spawn to hoisted flag, with one failure */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Install the autopilot. It lives in the page so it can drive the fixed step
+ * loop tightly; the node side only asks it to run N frames at a time and reads
+ * back the event log, which keeps any single `evaluate` short.
+ */
+await page.evaluate((K) => {
+  const g = window.__game;
+  const THREE = g.THREE;
+  const player = g.services.need('player');
+  const terrain = g.services.need('terrain');
+  const director = g.services.need('director');
+  const input = g.input;
+
+  const log = [];
+  const record = (n, p) => {
+    const e = {
+      n,
+      p: p === undefined ? null : JSON.parse(JSON.stringify(p)),
+      frame: g.ctx.time.frame,
+      z: +player.position.z.toFixed(2),
+      x: +player.position.x.toFixed(2),
+    };
+    if (n === 'quiz:show') {
+      // Which LANE the correct answer is in this time round. `arm()` sets the
+      // active gate before it emits, so the authored question is available here.
+      const q = director.currentQuestion;
+      e.correctText = q ? q.answers[q.correctIndex] : null;
+      e.correctSlot = q ? p.answers.indexOf(q.answers[q.correctIndex]) : -1;
+    }
+    log.push(e);
+  };
+  for (const n of ['quiz:show', 'quiz:answered', 'checkpoint:reached', 'player:died',
+    'player:respawned', 'climb:started', 'flag:hoisting', 'flag:hoisted',
+    'game:completed']) {
+    g.ctx.events.on(n, (p) => record(n, p));
+  }
+
+  /* Obstacles, discovered from the colliders the runtime actually registered —
+     the same source as the seal sweep, so the autopilot cannot be aiming at
+     geometry that was never registered. */
+  const walls = new Map();
+  for (const c of player.colliders) {
+    if (!c.tag || !/^seg\d+-/.test(c.tag)) continue;
+    const base = c.tag.replace(/-plug$|-stone$/, '');
+    let w = walls.get(base);
+    if (!w) walls.set(base, (w = { tag: base, zFace: -Infinity, zBack: Infinity, lanes: [] }));
+    // `zApproach` includes the approach stone, because that is the first thing
+    // the player has to jump ONTO — measuring the jump window from the wall alone
+    // leaves him walking into the stone and never pressing the button.
+    w.zApproach = Math.max(w.zApproach ?? -Infinity, c.max.z);
+    if (/-plug$/.test(c.tag)) w.lanes.push((c.min.x + c.max.x) / 2);
+    else if (!/-stone$/.test(c.tag)) {
+      w.zFace = Math.max(w.zFace, c.max.z);
+      w.zBack = Math.min(w.zBack, c.min.z);
+    }
+  }
+  const obstacles = [...walls.values()]
+    .map((w) => ({ ...w, lanes: w.lanes.length ? w.lanes : [0] }))
+    .sort((a, b) => b.zFace - a.zFace);
+
+  const fwd = new THREE.Vector3();
+  const right = new THREE.Vector3();
+
+  window.__pt = {
+    log,
+    obstacles,
+    /** Checkpoint index to deliberately get WRONG, or -1. */
+    wrongAt: -1,
+    /** Lane the autopilot aimed at, per checkpoint attempt. */
+    chose: [],
+
+    /** One frame of "what would a player looking at this screen do". */
+    drive(i) {
+      const p = player.position;
+      const st = player.state;
+      const idle = () => {
+        input.setVirtualStick(0, 0);
+        input.setVirtualButton('jump', false);
+      };
+      // Cinematics and death own the character; hands off.
+      if (st === 'climb' || st === 'hoist' || st === 'celebrate' || st === 'dead') return idle();
+
+      let aimX = 0;
+      let aimZ = p.z - 25;
+      let jump = false;
+
+      const q = director.currentQuestion;
+      if (q) {
+        let show = null;
+        for (let k = log.length - 1; k >= 0; k--) if (log[k].n === 'quiz:show') { show = log[k]; break; }
+        const cp = show ? show.p.checkpoint : 0;
+        const correct = q.answers[q.correctIndex];
+        const want = this.wrongAt === cp
+          ? q.answers.find((a) => a !== correct)
+          : correct;
+        let slot = show ? show.p.answers.indexOf(want) : 0;
+        if (slot < 0) slot = 0;
+        this.chose[cp] = slot;
+        const lane = (slot - 1.5) * K.LANE_SPACING;
+        const az = K.CP_Z[cp] + K.ANSWER_OFFSET_Z;
+        const top = terrain.height(lane, az) + K.PAD_RISE;
+        // On the chosen plinth: stand still and let the commit timer run out.
+        if (player.grounded && Math.abs(p.x - lane) < 1.9 && Math.abs(p.z - az) < 1.8 &&
+            p.y > top - 0.3) {
+          return idle();
+        }
+        const dz = p.z - (az + K.PAD_D / 2);
+        aimX = lane;
+        // Line up in the lane before committing to the approach.
+        aimZ = Math.abs(p.x - lane) > 0.5 && dz < 8 ? p.z : az - 3;
+        jump = player.grounded && dz < 6 && dz > -1.6 && Math.abs(p.x - lane) < 1.4;
+      } else if (director.completed) {
+        // The summit: walk into the ring at the foot of the pole.
+        aimX = K.POLE_X;
+        aimZ = K.POLE_Z;
+      } else {
+        let ob = null;
+        for (const o of this.obstacles) {
+          if (o.zBack < p.z + 0.05) { ob = o; break; }
+        }
+        if (ob) {
+          let lane = ob.lanes[0];
+          for (const l of ob.lanes) if (Math.abs(l - p.x) < Math.abs(lane - p.x)) lane = l;
+          const dz = p.z - ob.zFace;
+          aimX = lane;
+          aimZ = Math.abs(p.x - lane) > 0.6 && dz < 7 ? p.z : ob.zBack - 5;
+          jump = player.grounded && p.z - ob.zApproach < 2.4 && p.z - ob.zBack > -3;
+        }
+      }
+
+      // Camera-relative basis, derived exactly as PlayerSystem derives it. This
+      // is the honest way to drive: it is what the on-screen stick means.
+      fwd.set(0, 0, -1).applyQuaternion(g.ctx.camera.quaternion);
+      fwd.y = 0;
+      if (fwd.lengthSq() < 1e-5) fwd.set(0, 0, -1);
+      fwd.normalize();
+      right.set(-fwd.z, 0, fwd.x);
+      let dx = aimX - p.x;
+      let dz = aimZ - p.z;
+      const len = Math.hypot(dx, dz);
+      if (len > 1e-4) { dx /= len; dz /= len; }
+      input.setVirtualStick(dx * right.x + dz * right.z, dx * fwd.x + dz * fwd.z);
+      // `jumpPressed` is edge-triggered, so mash: three frames down, eleven up.
+      input.setVirtualButton('jump', jump && i % 14 < 3);
+    },
+
+    run(steps, stopOn) {
+      const stop = new Set(stopOn || []);
+      const start = log.length;
+      let stopped = null;
+      let bestZ = player.position.z;
+      let stall = 0;
+      let maxStall = 0;
+      for (let i = 0; i < steps; i++) {
+        this.drive(i);
+        g.advance(1 / 60, 1);
+        const p = player.position;
+        if (p.z < bestZ - 0.02) { bestZ = p.z; stall = 0; } else stall++;
+        if (stall > maxStall) maxStall = stall;
+        for (let k = start; k < log.length; k++) if (stop.has(log[k].n)) stopped = log[k].n;
+        if (stopped) break;
+      }
+      input.setVirtualStick(0, 0);
+      input.setVirtualButton('jump', false);
+      const p = player.position;
+      return {
+        z: +p.z.toFixed(2), x: +p.x.toFixed(2), y: +p.y.toFixed(2),
+        state: player.state, grounded: player.grounded,
+        checkpointIndex: director.checkpointIndex, deaths: director.deaths,
+        completed: director.completed, armed: director.currentQuestion !== null,
+        stopped, maxStall, events: log.slice(start),
+      };
+    },
+  };
+}, { LANE_SPACING, CP_Z, ANSWER_OFFSET_Z, PAD_RISE, PAD_D, POLE_X, POLE_Z });
+
+/** Drive the autopilot until one of `stopOn` fires, or `maxFrames` elapse. */
+async function play(stopOn, maxFrames, label) {
+  const CHUNK = 600;
+  let frames = 0;
+  let last = null;
+  const events = [];
+  while (frames < maxFrames) {
+    const r = await page.evaluate(
+      ([n, s]) => window.__pt.run(n, s),
+      [Math.min(CHUNK, maxFrames - frames), stopOn],
+    );
+    frames += CHUNK;
+    last = r;
+    events.push(...r.events);
+    if (r.stopped) break;
+  }
+  console.log(
+    `${label.padEnd(34)} ${(frames / 60).toFixed(1).padStart(6)}s  z=${String(last.z).padStart(8)}` +
+    `  cp=${last.checkpointIndex}  deaths=${last.deaths}` +
+    `  ${last.stopped ? `<- ${last.stopped}` : 'TIMED OUT'}`,
+  );
+  return { ...last, events, frames };
+}
+
+console.log('\nfull playthrough: autopilot drives the virtual stick + jump button from the spawn');
+console.log('phase                              time         z  progress');
+
+await page.evaluate(() => {
+  window.__game.services.need('director').restart();
+  window.__pt.log.length = 0;
+  window.__pt.chose = [];
+  window.__pt.wrongAt = 2;
+});
+
+const play0 = await play(['quiz:answered'], 4200, 'walk to checkpoint 1');
+const play1 = await play(['quiz:answered'], 6000, 'segment 0 -> checkpoint 2');
+/* Deliberate failure at checkpoint 2 (index 2), then the respawn assertion. */
+const play2 = await play(['player:died'], 6000, 'segment 1 -> WRONG at cp 3');
+const respawned = await play(['player:respawned'], 400, 'respawn after wrong answer');
+const respawnZ = respawned.z;
+const cp1Open = await page.evaluate(() => {
+  const cols = window.__game.services.need('player').colliders;
+  const barrier = cols.filter((c) => c.tag === 'cp1-barrier');
+  const plinths = cols.filter((c) => c.tag === undefined || c.tag === null);
+  return {
+    barrierBoxes: barrier.length,
+    barrierEnabled: barrier.filter((c) => c.enabled).length,
+    plinthColliders: plinths.length,
+  };
+});
+await page.evaluate(() => { window.__pt.wrongAt = -1; });
+const play3 = await play(['quiz:answered'], 8000, 'retry segment 1 -> cp 3');
+const play4 = await play(['quiz:answered'], 8000, 'segment 2 -> checkpoint 4');
+const play5 = await play(['flag:hoisted'], 3000, 'summit: climb + hoist');
+
+const allEvents = [
+  ...play0.events, ...play1.events, ...play2.events, ...respawned.events,
+  ...play3.events, ...play4.events, ...play5.events,
+];
+const answered = allEvents.filter((e) => e.n === 'quiz:answered');
+const shows = allEvents.filter((e) => e.n === 'quiz:show');
+const cp2Shows = shows.filter((e) => e.p.checkpoint === 2);
+
+console.log('\nanswers committed by landing on a plinth:');
+for (const a of answered) {
+  console.log(
+    `  cp${a.p.checkpoint + 1}  answerIndex=${a.p.answerIndex}  ` +
+    `${a.p.correct ? 'CORRECT' : 'wrong (deliberate)'}  at z=${a.z} x=${a.x}`,
+  );
+}
+console.log(
+  `\nrespawn after failing checkpoint 3: z=${respawnZ} ` +
+  `(want ~${retryZ(1).toFixed(1)}, gate plane ${(CP_Z[1] + ANSWER_OFFSET_Z).toFixed(1)}, ` +
+  `old broken behaviour was ${(CP_Z[1] + 12).toFixed(1)})`,
+);
+console.log(
+  `checkpoint 2's gate after the respawn: ${cp1Open.barrierBoxes} barrier boxes, ` +
+  `${cp1Open.barrierEnabled} still solid (must be 0 — a cleared gate never re-seals)`,
+);
+console.log(
+  `checkpoint 3 reshuffled on retry: correct answer in lane ` +
+  `${cp2Shows.map((s) => 'ABCD'[s.correctSlot] ?? '?').join(' then ')}`,
+);
+const completedFired = allEvents.some((e) => e.n === 'game:completed');
+const hoistedFired = allEvents.some((e) => e.n === 'flag:hoisted');
+const climbFired = allEvents.some((e) => e.n === 'climb:started');
+console.log(
+  `\nfinale: climb:started=${climbFired} game:completed=${completedFired} ` +
+  `flag:hoisted=${hoistedFired}; final state=${play5.state}`,
+);
+
 await browser.close();
 server.kill();
 
@@ -510,8 +820,10 @@ if (!viaPad.stoodOnPad) {
   console.log('FAIL: could not land on a plinth by walking+jumping into it.');
   fail++;
 }
-if (world.bands.length < 21) {
-  console.log(`FAIL: only ${world.bands.length} traversal bands registered colliders (expected 21).`);
+if (world.bands.length !== EXPECTED_BANDS) {
+  console.log(
+    `FAIL: ${world.bands.length} traversal bands registered colliders (expected ${EXPECTED_BANDS}).`,
+  );
   fail++;
 }
 if (sweepOpen > 0) {
@@ -534,8 +846,74 @@ if (uncrossed > 0) {
   console.log(`FAIL: ${uncrossed} obstacle cluster(s) could not be crossed by walking+jumping.`);
   fail++;
 }
+
+/* ---- the authored-geometry audits (debug=1) ---- */
+if (auditErrors.length) {
+  console.log(`FAIL: ${auditErrors.length} director audit error(s):`);
+  for (const e of auditErrors.slice(0, 6)) console.log(`   ${e}`);
+  fail++;
+}
+
+/* ---- the full playthrough ---- */
+const correctAnswers = answered.filter((a) => a.p.correct).length;
+if (correctAnswers !== 4) {
+  console.log(`FAIL: only ${correctAnswers}/4 checkpoints were answered correctly by landing on a plinth.`);
+  fail++;
+}
+if (answered.filter((a) => !a.p.correct).length !== 1) {
+  console.log('FAIL: the deliberate wrong answer at checkpoint 3 did not resolve.');
+  fail++;
+}
+if (play2.deaths !== 1) {
+  console.log(`FAIL: expected exactly 1 death (the deliberate one), saw ${play2.deaths}.`);
+  fail++;
+}
+/* The respawn must be PAST checkpoint 2's gate (uphill of the plinth plane) and
+   not miles past it, and definitely not back on the approach side where the old
+   code put it. */
+const gate1Z = CP_Z[1] + ANSWER_OFFSET_Z;
+if (!(respawnZ < gate1Z - PAD_D / 2)) {
+  console.log(
+    `FAIL: respawn z=${respawnZ} is NOT past checkpoint 2's gate plane ${gate1Z} — ` +
+    'the player was sent back to re-answer a question he had already solved.',
+  );
+  fail++;
+}
+if (respawnZ > CP_Z[1] - 5) {
+  console.log(`FAIL: respawn z=${respawnZ} is still before checkpoint 2's cairn (${CP_Z[1]}).`);
+  fail++;
+}
+if (Math.abs(respawnZ - retryZ(1)) > 1.5) {
+  console.log(`FAIL: respawn z=${respawnZ} is not at the authored retry point ${retryZ(1).toFixed(1)}.`);
+  fail++;
+}
+if (cp1Open.barrierEnabled > 0) {
+  console.log(`FAIL: ${cp1Open.barrierEnabled} collider(s) of checkpoint 2's cleared gate were re-sealed.`);
+  fail++;
+}
+if (cp2Shows.length < 2) {
+  console.log('FAIL: checkpoint 3 did not re-arm after the failure.');
+  fail++;
+} else if (cp2Shows[0].correctSlot === cp2Shows[1].correctSlot) {
+  console.log('FAIL: checkpoint 3 did not reshuffle — the correct answer stayed in the same lane.');
+  fail++;
+}
+if (!climbFired || !completedFired || !hoistedFired) {
+  console.log(
+    `FAIL: the game is not finishable — climb:started=${climbFired} ` +
+    `game:completed=${completedFired} flag:hoisted=${hoistedFired}.`,
+  );
+  fail++;
+}
+if (play5.state !== 'celebrate') {
+  console.log(`FAIL: the run did not end in the victory state (state=${play5.state}).`);
+  fail++;
+}
+
 if (fail) process.exit(1);
 console.log(
-  'PASS: no bypass route at any checkpoint gate or traversal band, ' +
-  'and every obstacle is crossable at walking pace.',
+  'PASS: no bypass route at any checkpoint gate or traversal band, every obstacle is\n' +
+  '      crossable at walking pace, the game is finishable end-to-end (4 correct\n' +
+  '      answers, flagpole climbed, flag hoisted), and a wrong answer respawns just\n' +
+  '      past the previous cleared gate.',
 );

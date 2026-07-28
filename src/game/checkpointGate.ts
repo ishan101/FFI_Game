@@ -36,15 +36,14 @@ import type { BoxCollider, PlayerService, QuizQuestion } from '../core/types';
 import { AnswerPlatform } from './answerPlatform';
 import { CheckpointBarrier } from './barrier';
 import {
+  CAIRN_X,
   CHECKPOINT_Z,
-  GANTRY_CLEAR,
-  GANTRY_H,
-  GANTRY_LEAD_Z,
-  GANTRY_W,
   LAUNCH_D,
   LAUNCH_RISE,
   LAUNCH_W,
   PAD_RISE,
+  WAYPOST_LEAD_Z,
+  WAYPOST_X,
   answerZ,
   laneX,
   launchZ,
@@ -60,9 +59,9 @@ export interface GateResources {
   verdict: { correct: THREE.Texture; wrong: THREE.Texture };
   /** Cached answer-board texture for a given answer string. */
   board(answer: string): THREE.Texture;
-  /** Full question + four lettered answers, for the approach gantry. Rebuilt on
-   *  every reshuffle, so it is a factory rather than a cache. */
-  approachSign(question: string, answers: readonly string[]): THREE.Texture;
+  /** Small route plate for the off-line signpost at the cairn. Shared by every
+   *  checkpoint that uses the same wording, so it is a cache, not a factory. */
+  wayPlate(label: string): THREE.Texture;
   height(x: number, z: number): number;
   anisotropy: number;
 }
@@ -91,10 +90,6 @@ export class CheckpointGate {
   private readonly lantern: THREE.MeshStandardMaterial;
   private readonly pennant: THREE.Object3D;
   private readonly plate: THREE.Texture;
-  /** Approach gantry panel material + its current texture, which is rebuilt
-   *  whenever the answers move so the sign never lies about the lane letters. */
-  private readonly gantryPanel: THREE.MeshBasicMaterial;
-  private gantryTex: THREE.Texture;
   private lanternTarget = 0.12;
   /** Slot the correct answer occupied on the previous attempt, or -1. */
   private lastCorrectSlot = -1;
@@ -114,36 +109,30 @@ export class CheckpointGate {
     // player is walking in from.
     this.plate = makeCheckpointPlateTexture(index, CHECKPOINT_Z.length, res.anisotropy);
     const cairn = res.kit.makeCairn(this.plate);
-    cairn.group.position.copy(this.markerPosition);
+    // Mesh steps off the walking line; the trigger stays on it. See CAIRN_X.
+    cairn.group.position.set(CAIRN_X, res.height(CAIRN_X, markerZ), markerZ);
     this.lantern = cairn.lanternMaterial.clone();
     applyMaterial(cairn.group, cairn.lanternMaterial, this.lantern);
     this.pennant = cairn.pennant;
     this.group.add(cairn.group);
 
-    /* ---- the approach gantry ----
-     * Shuffled first, because the sign carries the answers in DISPLAY order and
-     * has to agree with the boards it is announcing. */
+    /* ---- the answer slots ---- */
     this.shuffle();
-    this.gantryTex = res.approachSign(question.question, this.displayAnswers());
-    const gz = markerZ + GANTRY_LEAD_Z;
-    const gantry = res.kit.makeGantry(GANTRY_W, GANTRY_H, GANTRY_CLEAR, this.gantryTex);
-    gantry.group.position.set(0, res.height(0, gz), gz);
-    this.gantryPanel = gantry.panel;
-    this.group.add(gantry.group);
-    // Legs are physical so the player cannot walk through the timber, and they
-    // stand 5.9 m either side of the route line — nowhere near narrow enough to
-    // pinch anybody, but far enough in to frame the walk.
-    for (const s of [-1, 1]) {
-      const lx = (s * (GANTRY_W + 2.2)) / 2;
-      const ly = res.height(lx, gz);
-      this.colliders.push({
-        min: new THREE.Vector3(lx - 0.15, ly - 2, gz - 0.15),
-        max: new THREE.Vector3(lx + 0.15, ly + GANTRY_CLEAR + GANTRY_H, gz + 0.15),
-        surface: 'wood',
-        tag: `cp${index}-gantry`,
-        enabled: true,
-      });
-    }
+
+    /* ---- the route signpost ----
+     * All that is left of the old approach gantry (see layout.ts, THE ROUTE
+     * SIGNPOST): a 1.5 x 0.75 m plate on a 1.9 m post, 11.5 m off the walking
+     * line, carrying a word and an arrow and nothing else. It has no collider, it
+     * is nowhere near the corridor centre where the camera boom sits, and it
+     * cannot occlude the four answer boards 26 m further on. The words that used
+     * to be up there — the question and all four answers — are on the HUD, which
+     * is where words belong. */
+    const sz = markerZ + WAYPOST_LEAD_Z;
+    const post = res.kit.makeWaySign(res.wayPlate('CHECKPOINT'));
+    post.position.set(WAYPOST_X, res.height(WAYPOST_X, sz), sz);
+    // Turned a few degrees towards the route so it reads from the walking line.
+    post.rotation.y = -0.26;
+    this.group.add(post);
 
     /* ---- the rampart. Built first so it is behind everything in the group. ---- */
     this.barrier = new CheckpointBarrier(res.kit, index, 6100 + index * 211);
@@ -250,13 +239,6 @@ export class CheckpointGate {
         this.res.board(this.question.answers[this.order[slot]]),
       );
     }
-    // The gantry has to move its letters with the boards, or it teaches the
-    // player the wrong lane.
-    const tex = this.res.approachSign(this.question.question, this.displayAnswers());
-    this.gantryTex.dispose();
-    this.gantryTex = tex;
-    this.gantryPanel.map = tex;
-    this.gantryPanel.needsUpdate = true;
   }
 
   /** Apply the verdict: the chosen plinth reacts, the other three dim. */
@@ -312,8 +294,6 @@ export class CheckpointGate {
     for (const p of this.platforms) p.dispose();
     this.barrier.dispose();
     this.plate.dispose();
-    this.gantryTex.dispose();
-    this.gantryPanel.dispose();
     this.lantern.dispose();
     this.group.clear();
     this.group.removeFromParent();

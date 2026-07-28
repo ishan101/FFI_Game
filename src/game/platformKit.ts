@@ -806,59 +806,12 @@ export class PlatformKit {
     return g;
   }
 
-  /**
-   * The checkpoint approach gantry: a trestle straddling the route carrying the
-   * question and all four lettered answers at full size, positioned so the player
-   * walks under it while still on flat snow. No collider — see layout.ts.
-   */
-  makeGantry(w: number, h: number, clear: number, tex: THREE.Texture): {
-    group: THREE.Group;
-    panel: THREE.MeshBasicMaterial;
-  } {
-    const g = new THREE.Group();
-    const legH = clear + h;
-    const legX = (w + 2.2) / 2;
-    const leg = this.geo(new THREE.BoxGeometry(0.3, legH, 0.3));
-    for (const s of [-1, 1]) {
-      const m = new THREE.Mesh(leg, this.timber);
-      m.position.set(s * legX, legH / 2, 0);
-      m.castShadow = m.receiveShadow = true;
-      g.add(m);
-      // Diagonal brace, so it reads as built rather than floating.
-      const brace = new THREE.Mesh(this.geo(new THREE.BoxGeometry(0.16, 2.6, 0.16)), this.timber);
-      brace.position.set(s * legX - s * 0.75, 1.5, 0);
-      brace.rotation.z = s * 0.5;
-      brace.castShadow = true;
-      g.add(brace);
-    }
-    const beam = new THREE.Mesh(
-      this.geo(new THREE.BoxGeometry(w + 2.9, 0.34, 0.34)),
-      this.timber,
-    );
-    beam.position.y = legH + 0.1;
-    beam.castShadow = true;
-    g.add(beam);
-
-    const panelMat = new THREE.MeshBasicMaterial({
-      map: tex,
-      transparent: true,
-      color: new THREE.Color(BOARD_GAIN, BOARD_GAIN, BOARD_GAIN),
-      side: THREE.FrontSide,
-    });
-    this.track(panelMat);
-    const panel = new THREE.Mesh(this.geo(new THREE.PlaneGeometry(w, h)), panelMat);
-    panel.position.set(0, clear + h / 2, 0.14);
-    g.add(panel);
-    const back = new THREE.Mesh(
-      this.geo(new THREE.BoxGeometry(w * 1.01, h * 1.02, 0.12)),
-      this.timber,
-    );
-    back.position.set(0, clear + h / 2, 0.04);
-    back.castShadow = back.receiveShadow = true;
-    g.add(back);
-
-    return { group: g, panel: panelMat };
-  }
+  /* NOTE — there used to be a `makeGantry()` here: a 9.6 x 5.4 m billboard on
+   * trestle legs, straddling the route at every cairn and 3 m in front of the
+   * cold-boot spawn. The play-tester's screenshots were of a signboard, not of a
+   * mountain, and the chase camera's boom ended up inside it. It is gone; the
+   * modest off-line signpost that replaced it is `makeWaySign()` above, and the
+   * question and answers live on the HUD. Do not bring it back. */
 
   /* ---------------------------------------------------------------- */
   /* Checkpoint barrier                                                */

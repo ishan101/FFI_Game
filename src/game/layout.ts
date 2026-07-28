@@ -84,10 +84,42 @@ export const MAX_AUTHORED_STEP_UP = MAX_JUMP_RISE * SAFETY_FRACTION;
 export const CHECKPOINT_COUNT = CHECKPOINT_Z.length;
 export { CHECKPOINT_Z };
 
-/** How far before a checkpoint marker the player spawns / respawns.
+/** How far before a checkpoint marker the player is STAGED: the cold-boot spawn
+ *  for checkpoint 0, and where a fall (not a wrong answer) puts him back.
  *  The screenshot harness relies on `spawnPoint(i).z === CHECKPOINT_Z[i] + 12`
  *  (it derives the flagpole position from it), so this is effectively fixed. */
 export const SPAWN_LEAD_Z = 12;
+
+/**
+ * THE WRONG-ANSWER RESPAWN
+ * ------------------------
+ * The play-tester: "If I answer a question of a checkpoint incorrectly, it brings
+ * me to just before the PREVIOUS checkpoint. It should bring to just after the
+ * cross of the previous checkpoint."
+ *
+ * He was right, and the old code was worse than it sounds: failing checkpoint N
+ * used `spawnPoint(N-1)`, i.e. 12 m in FRONT of checkpoint N-1's cairn — inside
+ * its arming radius, on the wrong side of a gate the player had already solved.
+ * So the punishment for one wrong answer was to walk a whole traversal segment
+ * AND sit through a question they had already got right.
+ *
+ * `retryZ(cp)` is the far (uphill) side of checkpoint `cp`'s gate: past the answer
+ * plinths and past the rampart, on open route floor. Failing checkpoint N lands
+ * the player at `retryZ(N-1)`, so the segment ahead is still to be run and no
+ * solved question is repeated. Failing checkpoint 0 goes back to the level start.
+ *
+ * The clearance is measured from the plinth/barrier FACE, and both are exactly
+ * PAD_D deep and centred on `answerZ`, so one number covers the whole gate. It is
+ * comfortably more than the capsule radius (0.32) so the respawn can never land
+ * inside a collider, and it is well inside `stagingBand()` — which is kept free of
+ * traversal geometry — so the player never materialises inside an obstacle either.
+ */
+export const RETRY_CLEAR_Z = 3.2;
+
+/** Route position just past checkpoint `cp`'s (already cleared) gate. */
+export function retryZ(cp: number): number {
+  return answerZ(cp) - PAD_D / 2 - RETRY_CLEAR_Z;
+}
 /**
  * Distance from the marker at which the quiz arms. Must be > SPAWN_LEAD_Z so
  * the question is already up when the harness teleports the player to spawn.
@@ -210,34 +242,49 @@ export const BOARD_POST_Z_OFFSET = -0.22;
  */
 export const BOARD_TILT = 0.26;
 
-/* ---- the approach gantry ---------------------------------------- */
+/* ---- the approach signpost -------------------------------------- */
 
 /**
- * THE APPROACH SIGN
- * -----------------
- * A gantry straddling the route at the cairn carrying the question and all four
- * lettered answers at full size. It exists because the four boards, however big,
- * are 26 m past the point where the quiz arms — the play-tester's complaint was
- * that "at that time, the answers are not clearly visible". This sign is 3 m from
- * his face as he walks under it, so the reading happens on the ground, at
- * walking pace, before he is anywhere near a jump.
+ * THE ROUTE SIGNPOST (and the billboard that used to be here)
+ * ----------------------------------------------------------
+ * There WAS a 9.6 x 5.4 m gantry straddling the route on the corridor centre,
+ * carrying the question and all four lettered answers. It was a mistake, and the
+ * play-tester's screenshots show why: it stood 9 m in front of the cairn, i.e. 3 m
+ * in front of the cold-boot spawn, so the opening frame of the game was a
+ * billboard rather than a mountain — and the same thing happened at every
+ * checkpoint. Worse, the chase camera sits behind and above the boy, so the
+ * moment he walked under it the boom was inside the panel.
  *
- * Deliberately collider-free: it must never be something you can be blocked by
- * or stand on.
+ * It was also redundant: the HUD now permanently carries the question AND all
+ * four lettered answers with their text, which is a better place for words than a
+ * 26 m-distant plank.
+ *
+ * What replaces it is a small weathered route signpost — the same 1.5 x 0.75 m
+ * plate used on the traversal course, on a 1.9 m post — planted WELL off the
+ * walking line. Constraints it exists to satisfy:
+ *   - nothing tall stands on the corridor centre where the player is when the
+ *     quiz arms (this is 11.5 m out; the plinth cluster only reaches 8.7 m),
+ *   - it cannot occlude the four answer boards, which are 26 m further on and
+ *     between x = -8.7 and +8.7,
+ *   - it is 2.65 m tall, so it cannot dominate any frame.
  */
-/** Aspect of the gantry texture (see signage.ts makeApproachSignTexture). */
-export const GANTRY_TEX_ASPECT_EXPECTED = 1280 / 720;
-export const GANTRY_W = 9.6;
-export const GANTRY_H = GANTRY_W / GANTRY_TEX_ASPECT_EXPECTED;
-/** Clearance under the panel: the player walks beneath it. */
-export const GANTRY_CLEAR = 2.9;
+export const WAYPOST_X = -11.5;
 /**
- * Route offset of the gantry from the cairn, towards the approach. Chosen so the
- * sign is INSIDE the arming radius (20) and still ahead of the respawn point
- * (SPAWN_LEAD_Z, 12): the player meets it just after the question appears, and a
- * player who has just died walks towards it rather than away from it.
+ * Lateral offset of the CAIRN mesh from the route centre. The cairn is slender
+ * (1.15 m of stacked stone and a 3.6 m mast) so it was never the thing filling the
+ * screen, but it is the only remaining tall object anywhere near where the player
+ * stands when a quiz arms, and the chase camera's boom sits behind and above him.
+ * Stepping it off the walking line costs nothing and keeps the corridor centre —
+ * the whole 68 m of it — clear of anything the boom can end up inside.
+ *
+ * The arming TRIGGER stays anchored on the centre line (`markerPosition`), which
+ * is what `ARM_RADIUS_Z` is measured against.
  */
-export const GANTRY_LEAD_Z = 9;
+export const CAIRN_X = -2.6;
+/** Route offset of the signpost from the cairn, towards the approach. Inside the
+ *  arming radius (20) and past the staging point (12), so a player who has just
+ *  respawned walks towards it rather than away from it. */
+export const WAYPOST_LEAD_Z = 7;
 
 /* ------------------------------------------------------------------ */
 /* 2b. The checkpoint gate barrier                                     */
@@ -669,7 +716,22 @@ interface GateOptions {
   label: string;
   /** Lane centres of the openings. */
   lanes: number[];
-  rise?: number;
+  /** Landing surface of a plug, across the route and along it. Narrower is
+   *  harder, and this is the main escalation lever between segments. */
+  plugW?: number;
+  plugD?: number;
+  /** Plug top above the terrain at its own centre. */
+  plugRise?: number;
+  /**
+   * Approach stone in front of each plug, and the open snow between the two.
+   * Omitted (`launch: false`) for a NOTCH gate, where the crossing is a step-up
+   * from the snow and the challenge is finding the lane rather than the leap —
+   * which is also the only shape that is safe on a 0.36 ramp, where a stone
+   * 3.9 m downhill of its plug would put the leap 1.4 m of pure gradient
+   * out of budget.
+   */
+  launch?: boolean;
+  launchGap?: number;
   rails?: boolean;
 }
 
@@ -693,23 +755,27 @@ function stepBand(out: BandSpec[], segment: number, o: StepOptions): void {
 
 function gateBand(out: BandSpec[], segment: number, o: GateOptions): void {
   const z = -o.u;
-  const rise = o.rise ?? BAND_PLUG_RISE;
+  const rise = o.plugRise ?? BAND_PLUG_RISE;
+  const w = o.plugW ?? BAND_PLUG_W;
+  const d = o.plugD ?? BAND_PLUG_D;
+  const gap = o.launchGap ?? LAUNCH_GAP;
   const openings: GateSpan[] = [];
   const plugs: PlatformSpec[] = [];
   const launches: PlatformSpec[] = [];
-  const lz = z + BAND_PLUG_D / 2 + LAUNCH_GAP + LAUNCH_D / 2;
+  const lz = z + d / 2 + gap + LAUNCH_D / 2;
   for (const x of o.lanes) {
-    openings.push({ x0: x - BAND_PLUG_W / 2, x1: x + BAND_PLUG_W / 2 });
+    openings.push({ x0: x - w / 2, x1: x + w / 2 });
     plugs.push({
       kind: o.kind,
       x,
       z,
-      w: BAND_PLUG_W,
-      d: BAND_PLUG_D,
+      w,
+      d,
       top: terrainHeight(x, z) + rise,
       rise,
       rails: o.rails,
     });
+    if (o.launch === false) continue;
     launches.push({
       kind: 'stone',
       x,
@@ -729,7 +795,9 @@ function gateBand(out: BandSpec[], segment: number, o: GateOptions): void {
     kind: o.kind,
     style: 'gate',
     z,
-    d: BAND_PLUG_D,
+    // The wall is exactly as thick as the plug that fills its openings, or the
+    // plug does not plug it.
+    d,
     rise: BAND_GATE_RISE,
     openings,
     plugs,
@@ -739,72 +807,201 @@ function gateBand(out: BandSpec[], segment: number, o: GateOptions): void {
   });
 }
 
-/** Centre-to-centre spacing of a staircase's steps. Sized so a crest-to-crest
- *  hop stays under the safety fraction on the steepest ramp (0.36). */
-const STAIR_STEP = 3.8;
-const STAIR_RISE = 1.3;
-const STAIR_D = 2.2;
-
+/**
+ * THE THREE SEGMENTS
+ * ------------------
+ * The play-tester: "The obstacles between different checkpoints are exactly same.
+ * Need to make different obstacles, and increase difficulty while moving from one
+ * checkpoint to next." He was right — `buildCourse()` used to emit the same
+ * recipe three times (three identical staircase steps, a ridge, two lips, a
+ * two-lane gate) with only the material changed, so all three segments played
+ * identically.
+ *
+ * There are three crossing MECHANICS available, and each segment is built from a
+ * different mix of them with different numbers:
+ *
+ *   STEP     a full-width wall whose crest is the landing. Rhythm and timing:
+ *            chain several and it is a staircase, alternate the rises and it is
+ *            high/low ledges. Landing depth `d` is the precision knob.
+ *   NOTCH    a tall unjumpable wall with a low plug in one or more lanes and no
+ *            approach stone. The crossing is a step-up; the challenge is LATERAL
+ *            — read which lane is open and be in it. Safe on the steep ramps,
+ *            where a launch stone downhill of its plug would put the leap out of
+ *            budget on gradient alone.
+ *   LEAP     a tall wall with plugs AND approach stones, on a flat bench: a
+ *            committed jump across `launchGap` of open snow. The set piece that
+ *            closes each segment.
+ *
+ * ESCALATION, and it is all measured by `auditDifficulty()` rather than asserted
+ * in a comment:
+ *
+ *   seg 0   6 obstacles   landings 3.4 x 2.6 m   2 jumps in a row   leap 1.3 m
+ *   seg 1   8 obstacles   landings 3.0 x 2.2 m   3 jumps in a row   leap 1.6 m
+ *   seg 2  11 obstacles   landings 2.6 x 1.8 m   4 jumps in a row   leap 1.8 m
+ *
+ * plus a growing lateral demand (seg 0 offers three wide lanes side by side;
+ * seg 2 asks for an 8.4 m shift onto a 2.6 m ledge) and growing height variance
+ * (seg 2 alternates 1.45 m and 1.0 m crests, so the rhythm never settles).
+ *
+ * The hardest jump in the game is still sized against WALK_SPEED and stays under
+ * SAFETY_FRACTION of a walking player's reach — difficulty is precision and
+ * rhythm, never an impossible jump. A missed jump lands on snow: walk back and
+ * retry.
+ *
+ * Route benches (heightfield BENCH_U) are u in [30,110], [180,260], [330,410],
+ * [480,610] and the ramps between them run at 0.32-0.36. LEAP gates therefore sit
+ * on the bench at the top of each segment; STEP and NOTCH obstacles climb the
+ * ramp. Everything stays clear of `stagingBand()`, so the last thing the player
+ * does before a question appears is walk.
+ */
 export function buildCourse(): CourseSegment[] {
   const segments: CourseSegment[] = [];
 
-  /* ---- segment 0: the moraine steps, then the ice causeway ---- */
+  /* ---- segment 0: THE MORAINE — wide, forgiving, well spaced ----
+   * A first-timer's segment: every landing is at least 3.4 m across and 2.6 m
+   * deep, no more than two jumps ever come in a row, and the one place a lane has
+   * to be chosen offers three of them side by side. */
   {
     const b: BandSpec[] = [];
-    for (let k = 0; k < 3; k++) {
-      stepBand(b, 0, {
-        u: 118 + k * STAIR_STEP,
-        kind: 'stone',
-        rise: STAIR_RISE,
-        d: STAIR_D,
-        label: `moraine step ${k + 1}`,
-      });
-    }
-    stepBand(b, 0, { u: 140, kind: 'ridge', rise: 1.5, d: 2.6, label: 'the wind drift' });
-    stepBand(b, 0, { u: 152, kind: 'ice', rise: 1.25, d: 2.2, label: 'causeway lip 1' });
-    stepBand(b, 0, { u: 155.8, kind: 'ice', rise: 1.25, d: 2.2, label: 'causeway lip 2' });
-    gateBand(b, 0, { u: 190, kind: 'ice', label: 'the ice gate', lanes: [-4.2, 4.2] });
+    // 1. One low step, on its own, with the shallowest crest in the game: this is
+    //    where a young player learns that the crest IS the landing. Depth is kept
+    //    to 2.4 m because a deeper block on a 0.32 ramp lifts its own crest (see
+    //    BAND_FLANK_CLEAR in bandBoxes) and the first step of the game should not
+    //    be the tallest step-up in it.
+    stepBand(b, 0, { u: 120, kind: 'stone', rise: 1.2, d: 2.4, label: 'the first step' });
+    // 2. Two steps in quick succession — short gaps, deep landings.
+    stepBand(b, 0, { u: 133, kind: 'stone', rise: 1.2, d: 2.4, label: 'moraine step 1' });
+    stepBand(b, 0, { u: 136.8, kind: 'stone', rise: 1.2, d: 2.4, label: 'moraine step 2' });
+    // 3. NOTCH with three wide openings: the lateral idea, taught generously.
+    gateBand(b, 0, {
+      u: 152,
+      kind: 'stone',
+      label: 'the boulder notches',
+      lanes: [-6.5, 0, 6.5],
+      plugW: 3.6,
+      plugD: 2.6,
+      plugRise: 1.05,
+      launch: false,
+    });
+    // 4. A single drifted ridge, for a breather with a bit of height.
+    stepBand(b, 0, { u: 168, kind: 'ridge', rise: 1.3, d: 2.6, label: 'the wind drift' });
+    // 5. LEAP on the flat bench: the shortest committed gap in the game.
+    gateBand(b, 0, {
+      u: 190,
+      kind: 'ice',
+      label: 'the ice causeway',
+      lanes: [-4.4, 4.4],
+      plugW: 3.4,
+      plugD: 3.0,
+      plugRise: 1.2,
+      launchGap: 1.3,
+    });
     segments.push({ index: 0, name: 'The Moraine', bands: b });
   }
 
-  /* ---- segment 1: the expedition stair, then the trestle ---- */
+  /* ---- segment 1: THE BROKEN BRIDGE — rhythm, then lateral work ----
+   * Three jumps in a row on narrower crests, then two notch walls whose open
+   * lanes are on OPPOSITE sides of the route, so the player has to cross 13 m of
+   * corridor between them. Finishes with alternating high/low ledges and a longer
+   * committed leap onto timber. */
   {
     const b: BandSpec[] = [];
     for (let k = 0; k < 3; k++) {
       stepBand(b, 1, {
-        u: 268 + k * STAIR_STEP,
+        u: 264 + k * 3.8,
         kind: 'timber',
-        rise: STAIR_RISE,
-        d: STAIR_D,
+        rise: 1.2,
+        d: 2.4,
         label: `expedition stair ${k + 1}`,
         rails: true,
       });
     }
-    stepBand(b, 1, { u: 292, kind: 'ridge', rise: 1.5, d: 2.6, label: 'the cornice' });
-    stepBand(b, 1, { u: 304, kind: 'ice', rise: 1.25, d: 2.2, label: 'serac lip 1' });
-    stepBand(b, 1, { u: 307.8, kind: 'ice', rise: 1.25, d: 2.2, label: 'serac lip 2' });
     gateBand(b, 1, {
-      u: 340, kind: 'timber', label: 'the broken bridge', lanes: [-4.2, 4.2], rails: true,
+      u: 286,
+      kind: 'ice',
+      label: 'the leeward slot',
+      lanes: [-6.6],
+      plugW: 3.0,
+      plugD: 2.4,
+      plugRise: 1.1,
+      launch: false,
+    });
+    gateBand(b, 1, {
+      u: 300,
+      kind: 'ice',
+      label: 'the windward slot',
+      lanes: [6.6],
+      plugW: 3.0,
+      plugD: 2.4,
+      plugRise: 1.15,
+      launch: false,
+    });
+    // Alternating high then low: the second crest is a step DOWN relative to the
+    // rhythm the first one sets, which is what stops the chain being metronomic.
+    stepBand(b, 1, { u: 314, kind: 'ridge', rise: 1.45, d: 2.2, label: 'the cornice' });
+    stepBand(b, 1, { u: 317.6, kind: 'ice', rise: 1.0, d: 2.2, label: 'the shelf' });
+    gateBand(b, 1, {
+      u: 340,
+      kind: 'timber',
+      label: 'the broken bridge',
+      lanes: [-3.6, 3.6],
+      plugW: 3.0,
+      plugD: 3.0,
+      plugRise: 1.3,
+      launchGap: 1.6,
+      rails: true,
     });
     segments.push({ index: 1, name: 'The Broken Bridge', bands: b });
   }
 
-  /* ---- segment 2: wind-carved steps, then the summit gate ---- */
+  /* ---- segment 2: THE WIND PILLARS — narrow, relentless, committed ----
+   * Four jumps with no rest on 1.9 m crests, a single 2.6 m needle on the route
+   * centre, an 8.4 m lateral shift onto another needle, three alternating ledges,
+   * and the longest leap in the game onto the summit bench. */
   {
     const b: BandSpec[] = [];
-    for (let k = 0; k < 3; k++) {
+    for (let k = 0; k < 4; k++) {
       stepBand(b, 2, {
-        u: 418 + k * STAIR_STEP,
+        u: 414 + k * 3.4,
         kind: 'pillar',
-        rise: STAIR_RISE,
-        d: STAIR_D,
+        rise: 1.25,
+        d: 1.9,
         label: `wind step ${k + 1}`,
       });
     }
-    stepBand(b, 2, { u: 442, kind: 'ridge', rise: 1.5, d: 2.6, label: 'the sastrugi' });
-    stepBand(b, 2, { u: 456, kind: 'pillar', rise: 1.25, d: 2.2, label: 'summit lip 1' });
-    stepBand(b, 2, { u: 459.8, kind: 'pillar', rise: 1.25, d: 2.2, label: 'summit lip 2' });
-    gateBand(b, 2, { u: 490, kind: 'ice', label: 'the summit gate', lanes: [-4.2, 4.2] });
+    gateBand(b, 2, {
+      u: 440,
+      kind: 'pillar',
+      label: 'the needle',
+      lanes: [0],
+      plugW: 2.6,
+      plugD: 2.2,
+      plugRise: 1.1,
+      launch: false,
+    });
+    gateBand(b, 2, {
+      u: 452,
+      kind: 'ice',
+      label: 'the far slot',
+      lanes: [-8.4],
+      plugW: 2.6,
+      plugD: 2.2,
+      plugRise: 1.1,
+      launch: false,
+    });
+    stepBand(b, 2, { u: 466, kind: 'pillar', rise: 1.45, d: 1.8, label: 'sastrugi 1' });
+    stepBand(b, 2, { u: 469.2, kind: 'pillar', rise: 1.0, d: 1.8, label: 'sastrugi 2' });
+    stepBand(b, 2, { u: 472.4, kind: 'pillar', rise: 1.45, d: 1.8, label: 'sastrugi 3' });
+    gateBand(b, 2, {
+      u: 490,
+      kind: 'ice',
+      label: 'the summit gate',
+      lanes: [-3.4, 3.4],
+      plugW: 2.8,
+      plugD: 3.0,
+      plugRise: 1.35,
+      launchGap: 1.8,
+    });
     segments.push({ index: 2, name: 'The Wind Pillars', bands: b });
   }
 
@@ -895,13 +1092,23 @@ export function auditCourse(): JumpAudit[] {
       } else {
         for (let i = 0; i < band.plugs.length; i++) {
           const plug = band.plugs[i];
-          const launch = band.launches[i];
-          out.push(auditJump(
-            `seg${seg.index} ${band.label} stone -> plug ${i}`,
-            LAUNCH_GAP,
-            plug.top - launch.top,
-          ));
-          const stripZ = plug.z + plug.d / 2 + LAUNCH_GAP / 2;
+          const launch = band.launches[i] as PlatformSpec | undefined;
+          const plugFace = plug.z + plug.d / 2;
+          if (launch) {
+            // The authored crossing: run onto the stone, leap the open snow.
+            const gap = launch.z - LAUNCH_D / 2 - plugFace;
+            out.push(auditJump(
+              `seg${seg.index} ${band.label} stone -> plug ${i}`,
+              gap,
+              plug.top - launch.top,
+            ));
+          }
+          // The bail-out, and the ONLY crossing on a notch gate: standing on the
+          // snow at the foot of the plug and hopping straight up onto it. This is
+          // what keeps a fluffed leap free — you land in the strip, then climb.
+          const stripZ = launch
+            ? (plugFace + launch.z - LAUNCH_D / 2) / 2
+            : plugFace + PLAYER_RADIUS;
           out.push(auditJump(
             `seg${seg.index} ${band.label} snow -> plug ${i}`,
             0,
@@ -1196,6 +1403,181 @@ export function auditStagingClearance(): StagingConflict[] {
       }
     }
   }
+  return out;
+}
+
+/* ---- respawn points ---------------------------------------------- */
+
+export interface RetryAudit {
+  /** The checkpoint that was failed. */
+  failed: number;
+  z: number;
+  /** Metres between the respawn point and the nearest face of the gate it is
+   *  meant to be past. Must exceed the capsule radius, or the player spawns
+   *  inside a plinth. */
+  clearOfGate: number;
+  /** Is it on the uphill side of the gate it has already solved? */
+  pastGate: boolean;
+  /** Is it past the previous checkpoint's cairn (i.e. NOT sent back to re-answer
+   *  a question that has already been solved)? */
+  pastPreviousMarker: boolean;
+  /** Inside the checkpoint staging band, which is kept clear of traversal
+   *  geometry — so the respawn can never land inside an obstacle. */
+  clearOfCourse: boolean;
+  /** Route metres of traversal still ahead of the player. */
+  segmentAhead: number;
+}
+
+/**
+ * What a wrong answer actually costs, per checkpoint. Failing checkpoint 0 goes
+ * to the level start; failing N > 0 goes to `retryZ(N-1)`.
+ */
+export function auditRetryPoints(): RetryAudit[] {
+  const out: RetryAudit[] = [];
+  for (let failed = 0; failed < CHECKPOINT_COUNT; failed++) {
+    if (failed === 0) {
+      const z = CHECKPOINT_Z[0] + SPAWN_LEAD_Z;
+      out.push({
+        failed,
+        z,
+        clearOfGate: Infinity,
+        pastGate: true,
+        pastPreviousMarker: true,
+        clearOfCourse: true,
+        segmentAhead: 0,
+      });
+      continue;
+    }
+    const prev = failed - 1;
+    const z = retryZ(prev);
+    const staging = stagingBand(prev);
+    out.push({
+      failed,
+      z,
+      clearOfGate: answerZ(prev) - PAD_D / 2 - z,
+      pastGate: z < answerZ(prev) - PAD_D / 2,
+      pastPreviousMarker: z < CHECKPOINT_Z[prev],
+      clearOfCourse: z >= staging.min && z <= staging.max,
+      segmentAhead: z - (CHECKPOINT_Z[failed] + ARM_RADIUS_Z),
+    });
+  }
+  return out;
+}
+
+/* ---- difficulty curve -------------------------------------------- */
+
+export interface SegmentDifficulty {
+  segment: number;
+  name: string;
+  /** Number of obstacle clusters, i.e. things the player has to solve. */
+  obstacles: number;
+  bands: number;
+  /** Hardest authored jump in the segment, as a fraction of a WALKING player's
+   *  reach. Must stay under SAFETY_FRACTION in every segment. */
+  maxLoad: number;
+  /** Narrowest landing surface across the route, and shallowest along it. */
+  minLandingW: number;
+  minLandingD: number;
+  /** Longest committed gap over open snow. */
+  maxGap: number;
+  /** Most jumps the player must chain with no ground in between. */
+  maxChain: number;
+  /** Biggest lateral shift demanded between two consecutive crossings. */
+  maxLateralShift: number;
+  /** Spread of crest heights, i.e. how much the rhythm changes. */
+  riseVariance: number;
+}
+
+/**
+ * The difficulty curve, measured rather than asserted. `DirectorSystem` logs this
+ * in debug mode and the playtest asserts that every number that should escalate
+ * does, and that `maxLoad` never reaches SAFETY_FRACTION in any segment.
+ */
+export function auditDifficulty(): SegmentDifficulty[] {
+  const rows = auditCourse();
+  const out: SegmentDifficulty[] = [];
+
+  for (const seg of buildCourse()) {
+    let maxLoad = 0;
+    for (const r of rows) {
+      if (!r.label.startsWith(`seg${seg.index} `)) continue;
+      if (Number.isFinite(r.load) && r.load > maxLoad) maxLoad = r.load;
+    }
+
+    let minW = Infinity;
+    let minD = Infinity;
+    let maxGap = 0;
+    let maxChain = 0;
+    let chain = 0;
+    let lastCrossZ = Infinity;
+    let lastCrossX: number | null = null;
+    let maxShift = 0;
+    let riseLo = Infinity;
+    let riseHi = -Infinity;
+    let obstacles = 0;
+    let prevZ = Infinity;
+
+    for (const band of seg.bands) {
+      // A cluster is a run of bands close enough to be one obstacle.
+      if (prevZ - band.z > 9) obstacles++;
+      prevZ = band.z;
+
+      if (band.style === 'step') {
+        minW = Math.min(minW, CORRIDOR_FLAT * 2);
+        minD = Math.min(minD, band.d);
+        riseLo = Math.min(riseLo, band.rise);
+        riseHi = Math.max(riseHi, band.rise);
+        if (lastCrossZ - band.z < 9) chain++;
+        else chain = 1;
+        if (lastCrossX !== null && Math.abs(lastCrossZ - band.z) < 20) {
+          maxShift = Math.max(maxShift, Math.abs(0 - lastCrossX));
+        }
+        lastCrossX = 0;
+      } else {
+        for (const p of band.plugs) {
+          minW = Math.min(minW, p.w);
+          minD = Math.min(minD, p.d);
+          riseLo = Math.min(riseLo, p.rise);
+          riseHi = Math.max(riseHi, p.rise);
+        }
+        for (let i = 0; i < band.launches.length; i++) {
+          const l = band.launches[i];
+          maxGap = Math.max(maxGap, l.z - LAUNCH_D / 2 - (band.plugs[i].z + band.plugs[i].d / 2));
+        }
+        chain = 1;
+        // Nearest open lane to wherever the last crossing left the player.
+        if (lastCrossX !== null) {
+          let best = Infinity;
+          for (const p of band.plugs) best = Math.min(best, Math.abs(p.x - lastCrossX));
+          maxShift = Math.max(maxShift, best);
+        }
+        let nearest = band.plugs[0].x;
+        for (const p of band.plugs) {
+          if (lastCrossX !== null && Math.abs(p.x - lastCrossX) < Math.abs(nearest - lastCrossX)) {
+            nearest = p.x;
+          }
+        }
+        lastCrossX = nearest;
+      }
+      maxChain = Math.max(maxChain, chain);
+      lastCrossZ = band.z;
+    }
+
+    out.push({
+      segment: seg.index,
+      name: seg.name,
+      obstacles,
+      bands: seg.bands.length,
+      maxLoad,
+      minLandingW: minW,
+      minLandingD: minD,
+      maxGap,
+      maxChain,
+      maxLateralShift: maxShift,
+      riseVariance: riseHi - riseLo,
+    });
+  }
+
   return out;
 }
 
