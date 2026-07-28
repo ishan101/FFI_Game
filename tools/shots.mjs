@@ -52,6 +52,35 @@ export const SHOTS = [
     `,
   },
   {
+    name: 'character-front',
+    intent: 'The boy from the front, full figure. Judges silhouette, garment panelling, proportion.',
+    setup: `
+      const { services } = g;
+      const t = services.need('terrain');
+      const p = services.need('player');
+      p.teleport(new THREE.Vector3(0, t.height(0, -30), -30), 0);
+      services.get('cameraRig')?.setPose(
+        new THREE.Vector3(0.55, t.height(0.55, -27.8) + 1.15, -27.8),
+        new THREE.Vector3(0, t.height(0, -30) + 0.86, -30),
+      );
+    `,
+  },
+  {
+    name: 'character-face',
+    intent: 'Head and shoulders. Judges face geometry, eyes, skin, knitwear microstructure.',
+    setup: `
+      const { services } = g;
+      const t = services.need('terrain');
+      const p = services.need('player');
+      p.teleport(new THREE.Vector3(0, t.height(0, -30), -30), 0.35);
+      const base = t.height(0, -30);
+      services.get('cameraRig')?.setPose(
+        new THREE.Vector3(0.2, base + 1.33, -29.32),
+        new THREE.Vector3(0, base + 1.29, -30),
+      );
+    `,
+  },
+  {
     name: 'checkpoint-quiz',
     intent: 'The four answer platforms with the question banner. Judges readability and staging.',
     setup: `

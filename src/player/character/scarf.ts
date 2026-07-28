@@ -14,7 +14,10 @@ import { VerletCloth } from '../flag/VerletCloth';
  * because a scarf clipping through a jacket is immediately obvious.
  */
 
-const KNOT_LOCAL = new THREE.Vector3(0.095, 0.1, -0.105);
+/** Chest-bone local. Sits *on* the wrapped scarf at the back left of the neck —
+ *  a knot floating a few centimetres off the wool is instantly readable as a
+ *  detached sheet, so this is fitted to the wrap radius in mesh.ts. */
+const KNOT_LOCAL = new THREE.Vector3(0.055, 0.055, -0.09);
 
 export class ScarfTail {
   readonly object: THREE.Mesh;
@@ -27,19 +30,21 @@ export class ScarfTail {
   private seeded = false;
 
   constructor(material: THREE.Material, lowTier: boolean) {
-    const cols = lowTier ? 1 : 2;
-    const rows = lowTier ? 5 : 7;
+    // Enough columns to actually curl: a 2-wide strip can only ever be a flat
+    // sheet, which is what made the tail read as a plastic bag rather than wool.
+    const cols = lowTier ? 1 : 3;
+    const rows = lowTier ? 4 : 6;
     this.cloth = new VerletCloth({
       cols,
       rows,
-      spacingX: 0.09 / cols,
-      spacingY: 0.05,
+      spacingX: 0.07 / cols,
+      spacingY: 0.033,
       iterations: lowTier ? 3 : 5,
       stretch: 0.94,
       shear: 0.6,
       bend: 0.3,
       // Knitted wool is heavy and lifeless compared to flag bunting.
-      gravity: -8.5,
+      gravity: -10.5,
       damping: 0.955,
       maxStretch: 1.04,
     });
@@ -105,7 +110,7 @@ export class ScarfTail {
     const cloth = this.cloth;
     cloth.clearForces();
     const gust = 1 + 0.45 * this.noise.noise2D(this.simTime * 0.9, 4.1);
-    const mag = (2.6 + 7.5 * windStrength) * gust;
+    const mag = (1.9 + 5.4 * windStrength) * gust;
     for (let v = 0; v < cloth.count; v++) {
       if (cloth.pinned[v]) continue;
       const o = v * 3;

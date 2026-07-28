@@ -46,6 +46,27 @@ export interface TubeOptions {
   /** Multiplies the ring radius as a function of u (0..1). Used for asymmetric
    *  shells like the hair band that must vanish over the face. */
   profile?: (u: number) => number;
+  /**
+   * Radius multiplier evaluated per *vertex* rather than per ring. This is what
+   * turns a lathe into anatomy: a brow ridge, an eye socket, a cheek, a chest,
+   * a shoulder blade, a raised zip placket are all local radius modulations of
+   * an otherwise smooth tube. `t` is the normalised section index.
+   */
+  displace?: (u: number, t: number, s: Section) => number;
+  /**
+   * Per-vertex colour override (hex). Returning undefined falls back to the
+   * section colour. Garment panels that follow *garment shapes* — a chevron
+   * yoke, a vertical panel seam, a placket — need colour to vary around the
+   * ring, not just along it; a per-ring colour can only ever produce the
+   * horizontal stripes that make a character read as a toy.
+   */
+  tint?: (u: number, t: number, s: Section) => number | undefined;
+  /**
+   * Per-vertex multiplier on the final colour. Used for baked occlusion
+   * (under the arm, inside the collar, beneath the hem) which is most of what
+   * makes a low-poly form read as volume rather than as a painted cylinder.
+   */
+  shade?: (u: number, t: number, s: Section) => number;
   /** Horizontal texture repeat. */
   uScale?: number;
   vScale?: number;
@@ -78,10 +99,13 @@ export class SkinnedGeometryBuilder {
     v: number,
     w: Weights,
     color: number,
+    shade = 1,
   ): void {
     this.pos.push(x, y, z);
     this.uv.push(u, v);
     _c.setHex(color, THREE.SRGBColorSpace);
+    // Occlusion is a linear-space multiply; setHex has already decoded sRGB.
+    if (shade !== 1) _c.multiplyScalar(shade);
     this.col.push(_c.r, _c.g, _c.b);
 
     let total = 0;
@@ -124,6 +148,7 @@ export class SkinnedGeometryBuilder {
       const boxy = s.boxy ?? 1;
       const color = s.color ?? 0xffffff;
 
+      const t = sections.length > 1 ? i / (sections.length - 1) : 0;
       for (let j = 0; j <= seg; j++) {
         const u = j / seg;
         const a = u * Math.PI * 2;
@@ -132,13 +157,16 @@ export class SkinnedGeometryBuilder {
         // Superellipse: sign(c)*|c|^(1/boxy). boxy = 1 is a plain ellipse.
         const px = boxy === 1 ? ca : Math.sign(ca) * Math.pow(Math.abs(ca), 1 / boxy);
         const py = boxy === 1 ? sa : Math.sign(sa) * Math.pow(Math.abs(sa), 1 / boxy);
-        const k = opts.profile ? opts.profile(u) : 1;
+        let k = opts.profile ? opts.profile(u) : 1;
+        if (opts.displace) k *= opts.displace(u, t, s);
+        const col = (opts.tint ? opts.tint(u, t, s) : undefined) ?? color;
+        const sh = opts.shade ? opts.shade(u, t, s) : 1;
         if (axis === 'y') {
-          this.vertex(cx + px * s.rx * k, cy, cz + py * rz * k, u * uScale, v, s.w, color);
+          this.vertex(cx + px * s.rx * k, cy, cz + py * rz * k, u * uScale, v, s.w, col, sh);
         } else {
           // Note the flipped second axis: it keeps the triangle winding (and
           // therefore the outward normals) identical to the vertical case.
-          this.vertex(cx + px * s.rx * k, cy - py * rz * k, cz, u * uScale, v, s.w, color);
+          this.vertex(cx + px * s.rx * k, cy - py * rz * k, cz, u * uScale, v, s.w, col, sh);
         }
       }
       this.seams.push([start + i * stride, start + i * stride + seg]);
@@ -154,17 +182,27 @@ export class SkinnedGeometryBuilder {
       }
     }
 
-    if (opts.capStart) this.cap(sections[0], start, seg, false, vScale);
+    if (opts.capStart) this.cap(sections[0], start, seg, false, vScale, opts);
     if (opts.capEnd) {
       const last = sections[sections.length - 1];
-      this.cap(last, start + (sections.length - 1) * stride, seg, true, vScale);
+      this.cap(last, start + (sections.length - 1) * stride, seg, true, vScale, opts);
     }
   }
 
-  private cap(s: Section, ringStart: number, seg: number, end: boolean, vScale: number): void {
+  private cap(
+    s: Section,
+    ringStart: number,
+    seg: number,
+    end: boolean,
+    vScale: number,
+    opts: TubeOptions,
+  ): void {
     const centre = this.vertexCount;
     const v = (s.v ?? (end ? 1 : 0)) * vScale;
-    this.vertex(s.x ?? 0, s.y ?? 0, s.z ?? 0, 0.5, v, s.w, s.color ?? 0xffffff);
+    const t = end ? 1 : 0;
+    const col = (opts.tint ? opts.tint(0.25, t, s) : undefined) ?? s.color ?? 0xffffff;
+    const sh = opts.shade ? opts.shade(0.25, t, s) : 1;
+    this.vertex(s.x ?? 0, s.y ?? 0, s.z ?? 0, 0.5, v, s.w, col, sh);
     for (let j = 0; j < seg; j++) {
       const a = ringStart + j;
       const b = a + 1;
@@ -184,6 +222,8 @@ export class SkinnedGeometryBuilder {
     w: Weights,
     color: number,
     uv?: readonly [number, number],
+    /** Constant occlusion, or a function of the *placed* vertex position. */
+    shade?: number | ((x: number, y: number, z: number) => number),
   ): void {
     const src = geo.index ? geo.toNonIndexed() : geo;
     const p = src.getAttribute('position') as THREE.BufferAttribute;
@@ -194,7 +234,8 @@ export class SkinnedGeometryBuilder {
       t.fromBufferAttribute(p, i).applyMatrix4(matrix);
       const u = uv ? uv[0] : suv ? suv.getX(i) : 0.5;
       const v = uv ? uv[1] : suv ? suv.getY(i) : 0.5;
-      this.vertex(t.x, t.y, t.z, u, v, w, color);
+      const sh = shade === undefined ? 1 : typeof shade === 'number' ? shade : shade(t.x, t.y, t.z);
+      this.vertex(t.x, t.y, t.z, u, v, w, color, sh);
     }
     for (let i = 0; i < p.count; i++) this.idx.push(base + i);
     if (src !== geo) src.dispose();

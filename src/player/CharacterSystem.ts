@@ -130,7 +130,9 @@ export class CharacterSystem implements System, CharacterService {
     const built = this.built;
     const knit = built?.textures.knit;
     return new THREE.MeshStandardMaterial({
-      color: 0xe6ded0,
+      // A shade below the wrap around his neck: pure cream blows out against
+      // sunlit snow and the tail stops reading as cloth.
+      color: 0xd9cfbc,
       normalMap: knit?.normalMap ?? null,
       roughnessMap: knit?.roughnessMap ?? null,
       roughness: 1,

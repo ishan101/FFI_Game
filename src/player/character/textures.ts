@@ -30,12 +30,23 @@ function finish(tex: THREE.Texture, aniso: number, srgb: boolean): THREE.Texture
   return tex;
 }
 
-/** Sobel-derived tangent-space normal map. Wraps in u, clamps in v. */
+/**
+ * Sobel-derived tangent-space normal map. Wraps in u, clamps in v.
+ *
+ * The gradient is sampled at TWO scales. A single-texel Sobel only sees the
+ * highest frequency in the field: a quilt baffle 200 texels wide changes by a
+ * fraction of a percent between neighbouring texels, so it comes out of a naive
+ * Sobel as a ~2 degree tilt — i.e. invisible. That is exactly why procedural
+ * fabric reads as plastic: all the macro structure is there in the height field
+ * and none of it survives into the normal map. The wide stencil recovers the
+ * baffles, the seams and the knit stitches; the narrow one keeps the weave.
+ */
 function heightsToNormal(
   height: Float32Array,
   w: number,
   h: number,
-  strength: number,
+  macroGain: number,
+  microGain: number,
   aniso: number,
 ): THREE.Texture {
   const { c, g } = makeCanvas(w, h);
@@ -45,12 +56,16 @@ function heightsToNormal(
     const yi = y < 0 ? 0 : y >= h ? h - 1 : y;
     return height[yi * w + xi];
   };
+  /** Wide stencil, ~1.2% of the map: catches features tens of texels across. */
+  const s = Math.max(2, Math.round(w * 0.012));
   for (let y = 0; y < h; y++) {
     for (let x = 0; x < w; x++) {
+      const dxM = at(x + s, y) - at(x - s, y);
+      const dyM = at(x, y + s) - at(x, y - s);
       const dx = at(x + 1, y) - at(x - 1, y);
       const dy = at(x, y + 1) - at(x, y - 1);
-      let nx = -dx * strength;
-      let ny = -dy * strength;
+      let nx = -(dxM * macroGain + dx * microGain);
+      let ny = -(dyM * macroGain + dy * microGain);
       const nz = 1;
       const l = Math.hypot(nx, ny, nz);
       nx /= l;
@@ -211,9 +226,16 @@ function skinFields(w: number, h: number, seed: number): Fields {
   return { height, rough };
 }
 
-function mapsFrom(f: Fields, w: number, h: number, strength: number, aniso: number): SurfaceMaps {
+function mapsFrom(
+  f: Fields,
+  w: number,
+  h: number,
+  macroGain: number,
+  microGain: number,
+  aniso: number,
+): SurfaceMaps {
   return {
-    normalMap: heightsToNormal(f.height, w, h, strength, aniso),
+    normalMap: heightsToNormal(f.height, w, h, macroGain, microGain, aniso),
     roughnessMap: fieldToTexture(f.rough, w, h, aniso),
   };
 }
@@ -225,9 +247,17 @@ function mapsFrom(f: Fields, w: number, h: number, strength: number, aniso: numb
 /**
  * Painted head texture. The head tube is UV'd with u = angle around the skull
  * (u = 0.25 is dead centre of the face) and v = 0 at the chin, 1 at the crown,
- * so features can be placed from anatomical measurements:
- *   eye line  y = 1.305 m -> v 0.465     mouth y = 1.258 m -> v 0.245
- * Values below are derived from those, not eyeballed.
+ * so every feature is placed from an anatomical measurement rather than by eye:
+ *
+ *   v = (y - 1.205) / 0.215
+ *   eye centre  y 1.3075 -> v 0.477      brow      y 1.330 -> v 0.581
+ *   nose base   y 1.2705 -> v 0.305      mouth     y 1.245 -> v 0.186
+ *   eye offset  x +-0.0265 -> u 0.25 +- 0.044 (asin(x / rx) around the ring)
+ *
+ * The eyeballs, lids, lashes and brows are GEOMETRY (see mesh.ts) — a painted
+ * eye on a smooth lathe collapses into a dark smear two mip levels down, which
+ * is exactly how this face used to fail. What is painted here is only what
+ * geometry cannot do: pigment, blush, socket shading, lips and creases.
  */
 export function makeFaceMap(size: number, aniso: number): THREE.Texture {
   const w = size;
@@ -239,19 +269,23 @@ export function makeFaceMap(size: number, aniso: number): THREE.Texture {
   const Y = (v: number) => (1 - v) * h;
   const X = (u: number) => u * w;
 
-  const SKIN = '#c08454';
+  const SKIN = '#cd9463';
   g.fillStyle = SKIN;
   g.fillRect(0, 0, w, h);
 
-  // Subtle tonal variation so large areas are not flat.
+  // Subtle tonal variation so large areas are not flat, plus the classic three
+  // zones of a face: cooler forehead, warmer mid-face, slightly grey jaw.
   const img = g.getImageData(0, 0, w, h);
   for (let y = 0; y < h; y++) {
+    const v = 1 - y / h;
+    const zone = smoothstep(0.3, 0.62, v);
     for (let x = 0; x < w; x++) {
-      const t = fbm2(n, x / w * 8, y / h * 8, { octaves: 4 }) * 10;
+      const t = fbm2(n, (x / w) * 9, (y / h) * 9, { octaves: 4 }) * 9;
+      const grain = fbm2(n, (x / w) * 70, (y / h) * 70, { octaves: 2 }) * 4;
       const o = (y * w + x) * 4;
-      img.data[o] = Math.min(255, img.data[o] + t * 1.2);
-      img.data[o + 1] = Math.min(255, img.data[o + 1] + t);
-      img.data[o + 2] = Math.min(255, img.data[o + 2] + t * 0.6);
+      img.data[o] = Math.min(255, img.data[o] + t * 1.25 + grain + zone * 4);
+      img.data[o + 1] = Math.min(255, img.data[o + 1] + t + grain + zone * 5);
+      img.data[o + 2] = Math.min(255, img.data[o + 2] + t * 0.5 + grain + zone * 8);
     }
   }
   g.putImageData(img, 0, 0);
@@ -262,6 +296,17 @@ export function makeFaceMap(size: number, aniso: number): THREE.Texture {
   jaw.addColorStop(1, 'rgba(120,66,36,0.55)');
   g.fillStyle = jaw;
   g.fillRect(0, Y(0.16), w, h - Y(0.16));
+
+  /** Metres -> u. u is arc length around the skull; the circumference is 0.616 m. */
+  const MU = (m: number) => m / 0.616;
+  /**
+   * Metres -> v. Chin to crown spans 0.215 m, so the head atlas is strongly
+   * ANISOTROPIC: one millimetre across the face costs 2.9x fewer texels than
+   * one millimetre up it. Authoring features in texel space instead of metres
+   * squashes every one of them by that factor — which is precisely why the old
+   * eyes came out as a single wide dark bar across the face.
+   */
+  const MV = (m: number) => m / 0.215;
 
   const soft = (u: number, v: number, ru: number, rv: number, colour: string, alpha: number) => {
     g.save();
@@ -277,89 +322,145 @@ export function makeFaceMap(size: number, aniso: number): THREE.Texture {
     g.restore();
   };
 
-  // Cold-flushed cheeks, nose and ears — the strongest "he is at altitude" cue
+  /** Anatomical y (metres) -> v. */
+  const AY = (y: number) => MV(y - 1.205);
+  const eyeDU = MU(0.0265);
+  const eyeV = AY(1.3075);
+
+  // Cold-flushed cheeks and nose — the strongest "he is at altitude" cue
   // available in a diffuse map.
-  soft(0.25 - 0.062, 0.315, 0.05, 0.055, 'rgba(196,74,58,ALPHA)', 0.42);
-  soft(0.25 + 0.062, 0.315, 0.05, 0.055, 'rgba(196,74,58,ALPHA)', 0.42);
-  soft(0.25, 0.36, 0.028, 0.03, 'rgba(198,86,64,ALPHA)', 0.34);
-  soft(0.0, 0.42, 0.035, 0.05, 'rgba(190,80,64,ALPHA)', 0.3);
-  soft(0.5, 0.42, 0.035, 0.05, 'rgba(190,80,64,ALPHA)', 0.3);
-  // A hint of warmth on the brow bone and a cool tint in the eye sockets.
-  soft(0.25, 0.5, 0.06, 0.05, 'rgba(150,96,62,ALPHA)', 0.22);
+  soft(0.25 - MU(0.036), AY(1.278), MU(0.02), MV(0.018), 'rgba(192,76,58,ALPHA)', 0.42);
+  soft(0.25 + MU(0.036), AY(1.278), MU(0.02), MV(0.018), 'rgba(192,76,58,ALPHA)', 0.42);
+  soft(0.25, AY(1.2745), MU(0.011), MV(0.009), 'rgba(198,86,64,ALPHA)', 0.34);
+  // Warmth on the brow bone.
+  soft(0.25, AY(1.334), MU(0.042), MV(0.014), 'rgba(158,102,64,ALPHA)', 0.2);
 
   /* ---- eyes ---- */
-  const eyeDU = 0.047;
-  const eyeV = 0.465;
-  const eyeW = 0.023 * w;
-  const eyeH = 0.0125 * h;
+  // Sizes are a real child's: palpebral fissure 27 mm wide, 13 mm tall, iris
+  // 12 mm. The eyeball's wet iris bead is geometry (mesh.ts) and sits exactly on
+  // top of this paint; the paint supplies the whites, the corners and the lids,
+  // which no amount of blob geometry can shape.
+  const eyeHW = MU(0.0135);
+  const eyeHH = MV(0.0066);
+  const irisR = MU(0.0062);
 
   const drawEye = (sign: number) => {
-    const ex = X(0.25 + sign * eyeDU);
-    const ey = Y(eyeV);
-    // Almond sclera.
+    const cu = 0.25 + sign * eyeDU;
+    const cx = X(cu);
+    const cy = Y(eyeV);
+    const hw = eyeHW * w;
+    const hh = eyeHH * h;
+
+    // Socket pigment first: a cool recess with the crease above it.
+    // Kept light: at gameplay distance the socket, the brow and the fringe all
+    // average together, and too much pigment turns the whole upper face into one
+    // dark mass — the same failure as the old painted eyes, just browner.
+    soft(cu, eyeV + MV(0.004), MU(0.019), MV(0.014), 'rgba(104,64,46,ALPHA)', 0.28);
+    soft(cu, eyeV + MV(0.011), MU(0.017), MV(0.005), 'rgba(88,54,40,ALPHA)', 0.3);
+
+    // Almond opening: two arcs meeting at the inner and outer canthus.
     g.save();
     g.beginPath();
-    g.ellipse(ex, ey, eyeW, eyeH, 0, 0, Math.PI * 2);
-    g.fillStyle = '#efe6dc';
+    g.moveTo(cx - hw, cy);
+    g.quadraticCurveTo(cx - hw * 0.35, cy + hh * 1.5, cx + hw * 0.15, cy + hh * 0.92);
+    g.quadraticCurveTo(cx + hw * 0.8, cy + hh * 0.5, cx + hw, cy - hh * 0.1);
+    g.quadraticCurveTo(cx + hw * 0.5, cy - hh * 1.35, cx - hw * 0.2, cy - hh * 1.2);
+    g.quadraticCurveTo(cx - hw * 0.75, cy - hh * 0.9, cx - hw, cy);
+    g.closePath();
+    const sclera = g.createLinearGradient(0, cy + hh, 0, cy - hh);
+    sclera.addColorStop(0, '#b4a99c'); // lid shadow on the upper sclera
+    sclera.addColorStop(0.45, '#e8e1d6');
+    sclera.addColorStop(1, '#d8cfc2');
+    g.fillStyle = sclera;
     g.fill();
     g.clip();
-    // Iris + pupil, sitting slightly high so he is not staring down.
+
+    // Iris, sitting a touch high so he is not staring at his boots.
+    const iy = cy - hh * 0.12;
     g.beginPath();
-    g.arc(ex + sign * eyeW * 0.06, ey - eyeH * 0.08, eyeH * 1.02, 0, Math.PI * 2);
-    g.fillStyle = '#43230f';
+    g.ellipse(cx, iy, irisR * w, MV(0.0062) * h, 0, 0, Math.PI * 2);
+    g.fillStyle = '#4a2d13';
     g.fill();
+    // Limbal ring: a real iris is darkest at its rim, and the ring is what
+    // makes an eye read as an eye when it is only a few pixels wide.
+    g.strokeStyle = 'rgba(26,14,6,0.85)';
+    g.lineWidth = Math.max(1.5, MV(0.0012) * h);
+    g.stroke();
     g.beginPath();
-    g.arc(ex + sign * eyeW * 0.06, ey - eyeH * 0.08, eyeH * 0.46, 0, Math.PI * 2);
-    g.fillStyle = '#140b06';
+    g.ellipse(cx, iy, irisR * w * 0.42, MV(0.0026) * h, 0, 0, Math.PI * 2);
+    g.fillStyle = '#0c0705';
     g.fill();
-    // Catch light: two specks read as wet cornea at any distance.
-    g.fillStyle = 'rgba(255,255,255,0.9)';
+    // Catch light, up and inboard of the pupil.
+    g.fillStyle = 'rgba(255,255,255,0.85)';
     g.beginPath();
-    g.arc(ex + sign * eyeW * 0.06 - eyeH * 0.4, ey - eyeH * 0.5, eyeH * 0.24, 0, Math.PI * 2);
+    g.ellipse(cx - sign * irisR * w * 0.42, iy - MV(0.0026) * h, irisR * w * 0.3, MV(0.0018) * h, 0, 0, Math.PI * 2);
     g.fill();
     g.restore();
 
-    // Lash line: thick on top, faint underneath.
-    g.strokeStyle = 'rgba(28,16,10,0.92)';
-    g.lineWidth = Math.max(1.5, eyeH * 0.42);
-    g.beginPath();
-    g.ellipse(ex, ey, eyeW, eyeH, 0, Math.PI, Math.PI * 2);
-    g.stroke();
-    g.strokeStyle = 'rgba(60,34,20,0.4)';
-    g.lineWidth = Math.max(1, eyeH * 0.2);
-    g.beginPath();
-    g.ellipse(ex, ey, eyeW * 0.95, eyeH, 0, 0, Math.PI);
-    g.stroke();
-
-    // Eyebrow: short, thick, slightly arched — child brows sit low.
-    g.strokeStyle = '#33200f';
-    g.lineWidth = eyeH * 0.42;
+    // Lash line along the upper lid: thick, dark, and following the almond.
+    g.strokeStyle = 'rgba(24,14,9,0.95)';
+    g.lineWidth = Math.max(2, MV(0.0016) * h);
     g.lineCap = 'round';
     g.beginPath();
-    const bx = ex - sign * eyeW * 0.85;
-    g.moveTo(bx, Y(eyeV + 0.045));
-    g.quadraticCurveTo(ex, Y(eyeV + 0.06), ex + sign * eyeW * 1.0, Y(eyeV + 0.048));
+    g.moveTo(cx - hw, cy);
+    g.quadraticCurveTo(cx - hw * 0.2, cy - hh * 1.5, cx + hw, cy - hh * 0.1);
+    g.stroke();
+    // Faint lower lash and the warm catch below it.
+    g.strokeStyle = 'rgba(70,40,24,0.45)';
+    g.lineWidth = Math.max(1, MV(0.0008) * h);
+    g.beginPath();
+    g.moveTo(cx - hw * 0.9, cy + hh * 0.1);
+    g.quadraticCurveTo(cx, cy + hh * 1.35, cx + hw * 0.95, cy);
+    g.stroke();
+    soft(cu, eyeV - MV(0.009), MU(0.012), MV(0.0035), 'rgba(190,120,92,ALPHA)', 0.3);
+
+    // Brow: painted soft under the geometry brow so its edge is never hard.
+    g.strokeStyle = 'rgba(46,29,16,0.5)';
+    g.lineWidth = Math.max(2, MV(0.006) * h);
+    g.beginPath();
+    g.moveTo(X(0.25 + sign * MU(0.009)), Y(AY(1.3255)));
+    g.quadraticCurveTo(X(cu), Y(AY(1.3305)), X(0.25 + sign * MU(0.046)), Y(AY(1.3265)));
     g.stroke();
   };
   drawEye(-1);
   drawEye(1);
 
+  // Hairline shadow: the fringe casts onto the forehead. Subtle — it only has
+  // to make the fringe geometry feel attached.
+  soft(0.25, AY(1.336), MU(0.085), MV(0.008), 'rgba(70,42,26,ALPHA)', 0.22);
+
+  /* ---- nose ---- */
+  // Nostril shadows and the shadow the nose casts on the upper lip.
+  soft(0.25 - MU(0.0085), AY(1.2695), MU(0.005), MV(0.0035), 'rgba(64,32,20,ALPHA)', 0.65);
+  soft(0.25 + MU(0.0085), AY(1.2695), MU(0.005), MV(0.0035), 'rgba(64,32,20,ALPHA)', 0.65);
+  soft(0.25, AY(1.2655), MU(0.014), MV(0.005), 'rgba(112,62,42,ALPHA)', 0.42);
+  // Philtrum: two faint verticals from the nose base to the lip.
+  g.strokeStyle = 'rgba(126,74,50,0.3)';
+  g.lineWidth = Math.max(1, MU(0.0012) * w);
+  for (const sign of [-1, 1]) {
+    g.beginPath();
+    g.moveTo(X(0.25 + sign * MU(0.0045)), Y(AY(1.2645)));
+    g.lineTo(X(0.25 + sign * MU(0.004)), Y(AY(1.2495)));
+    g.stroke();
+  }
+
   /* ---- mouth ---- */
-  // Anatomically the mouth sits ~62% of the way from the eye line to the chin,
-  // but the *geometric* chin of the head tube tapers to a point below the visual
-  // jaw, so the mouth has to ride a little higher or it lands under the jaw and
-  // is never seen by the camera.
-  const mouthV = 0.245;
-  g.strokeStyle = 'rgba(72,26,22,1)';
-  g.lineWidth = Math.max(2.5, 0.011 * h);
+  const mouthV = AY(1.2435);
+  // Lips: a warm mass first, then the dark seam, then a lit lower lip. Painting
+  // the seam alone gives the "line drawn on a ball" look. All of it has to be
+  // strong enough to survive three mip levels, or the lower face goes blank.
+  soft(0.25, mouthV + MV(0.0035), MU(0.019), MV(0.0035), 'rgba(158,78,66,ALPHA)', 0.6);
+  soft(0.25, mouthV - MV(0.004), MU(0.02), MV(0.004), 'rgba(198,116,96,ALPHA)', 0.62);
+  g.strokeStyle = 'rgba(72,28,24,1)';
+  g.lineWidth = Math.max(2, MV(0.0022) * h);
   g.lineCap = 'round';
   g.beginPath();
-  g.moveTo(X(0.25 - 0.03), Y(mouthV + 0.004));
-  g.quadraticCurveTo(X(0.25), Y(mouthV - 0.014), X(0.25 + 0.03), Y(mouthV + 0.004));
+  g.moveTo(X(0.25 - MU(0.019)), Y(mouthV + MV(0.0008)));
+  g.quadraticCurveTo(X(0.25), Y(mouthV - MV(0.0025)), X(0.25 + MU(0.019)), Y(mouthV + MV(0.0008)));
   g.stroke();
-  // Lower lip highlight + chapped upper lip: cold, dry air.
-  soft(0.25, mouthV - 0.022, 0.026, 0.014, 'rgba(206,124,104,ALPHA)', 0.5);
-  soft(0.25, mouthV + 0.012, 0.024, 0.01, 'rgba(180,96,84,ALPHA)', 0.35);
+  // Cupid's bow highlight and the shadow under the lower lip.
+  soft(0.25, mouthV + MV(0.0065), MU(0.011), MV(0.002), 'rgba(224,168,140,ALPHA)', 0.3);
+  soft(0.25, mouthV - MV(0.009), MU(0.016), MV(0.003), 'rgba(112,64,44,ALPHA)', 0.36);
 
   return finish(new THREE.CanvasTexture(c), aniso, true);
 }
@@ -401,14 +502,24 @@ export function buildCharacterTextures(
   aniso: number,
 ): CharacterTextureSet {
   const s = tier === 'mobile' ? 256 : 512;
+  // The jacket and the knitwear cover the most screen area and are the two
+  // surfaces a player actually looks at, so they get double resolution.
+  const big = tier === 'mobile' ? 256 : 1024;
   const faceSize = tier === 'mobile' ? 512 : 1024;
+  /**
+   * The micro (single-texel) gradient shrinks as the resolution rises — the same
+   * weave spread over twice the texels has half the per-texel slope — so its
+   * gain is scaled with the map size. The macro gradient uses a stencil that is
+   * already a fraction of the map, so it needs no such correction.
+   */
+  const micro = (base: number, size: number) => (base * size) / 512;
 
-  const quilt = mapsFrom(quiltFields(s, s, 11, 4), s, s, 2.4, aniso);
-  const knit = mapsFrom(knitFields(s, s, 5, 14, 18), s, s, 3.4, aniso);
-  const leather = mapsFrom(leatherFields(s, s, 3), s, s, 2.0, aniso);
-  const twill = mapsFrom(twillFields(s, s, 9), s, s, 1.6, aniso);
-  const skin = mapsFrom(skinFields(s, s, 41), s, s, 0.7, aniso);
-  const hair = mapsFrom(hairFields(s, s), s, s, 2.2, aniso);
+  const quilt = mapsFrom(quiltFields(big, big, 11, 5), big, big, 3.1, micro(2.4, big), aniso);
+  const knit = mapsFrom(knitFields(big, big, 5, 11, 14), big, big, 2.4, micro(3.0, big), aniso);
+  const leather = mapsFrom(leatherFields(s, s, 3), s, s, 1.8, micro(2.0, s), aniso);
+  const twill = mapsFrom(twillFields(s, s, 9), s, s, 1.5, micro(1.7, s), aniso);
+  const skin = mapsFrom(skinFields(s, s, 41), s, s, 0.5, micro(0.8, s), aniso);
+  const hair = mapsFrom(hairFields(s, s), s, s, 1.2, micro(2.2, s), aniso);
   const face = makeFaceMap(faceSize, aniso);
 
   const all: THREE.Texture[] = [
