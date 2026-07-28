@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <!-- interactive-widget stops the (unlikely) soft keyboard from resizing the canvas -->
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover, interactive-widget=resizes-content"
+    />
+    <meta name="theme-color" content="#071120" />
+    <meta name="color-scheme" content="dark" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="Tiranga Summit" />
+    <meta name="format-detection" content="telephone=no" />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <meta
+      name="description"
+      content="Carry the Indian flag to the summit. Answer questions on India's independence to pass each checkpoint, then hoist the Tiranga."
+    />
+    <title>Tiranga Summit</title>
+  </head>
+  <body>
+    <div id="app">
+      <canvas id="game" aria-label="Himalayan climb, played with the on-screen or keyboard controls"></canvas>
+
+      <!-- Title + loading overlay. main.ts toggles .is-ready / .is-hidden here and
+           writes progress into [data-boot-bar] / [data-boot-label]; the HUD reuses
+           this element for screen('title') and screen('loading'). -->
+      <div class="boot" data-boot>
+        <div class="boot-inner">
+          <div class="boot-crest" aria-hidden="true">
+            <span></span><span></span><span></span>
+          </div>
+          <h1>Tiranga Summit</h1>
+          <p class="boot-tag">15 August &middot; A climb for the flag</p>
+          <p class="boot-sub">
+            Carry the Tiranga up the mountain. Four checkpoints stand between you and the
+            summit &mdash; each asks a question about India&rsquo;s independence. Jump onto
+            the platform with the right answer, then hoist the flag at the top.
+          </p>
+
+          <div class="boot-loading" data-boot-loading>
+            <div class="boot-bar"><i data-boot-bar></i></div>
+            <span data-boot-label>Preparing the mountain&hellip;</span>
+          </div>
+
+          <button class="boot-start" data-start type="button">Begin the climb</button>
+
+          <ul class="boot-keys">
+            <li><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> move</li>
+            <li><kbd>Space</kbd> jump</li>
+            <li><kbd>Shift</kbd> sprint</li>
+            <li><kbd>Mouse</kbd> look</li>
+            <li><kbd>M</kbd> mute</li>
+          </ul>
+
+          <ul class="boot-touch">
+            <li><b>Left thumb</b> move</li>
+            <li><b>Drag right</b> look</li>
+            <li><b>JUMP</b> leap</li>
+            <li><b>Push the stick fully</b> run</li>
+          </ul>
+        </div>
+      </div>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
