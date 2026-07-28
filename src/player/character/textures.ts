@@ -246,13 +246,14 @@ function mapsFrom(
 
 /**
  * Painted head texture. The head tube is UV'd with u = angle around the skull
- * (u = 0.25 is dead centre of the face) and v = 0 at the chin, 1 at the crown,
- * so every feature is placed from an anatomical measurement rather than by eye:
+ * (u = 0.25 is dead centre of the face) and v = 0 at the chin, 1 at the crown.
  *
- *   v = (y - 1.205) / 0.215
- *   eye centre  y 1.3075 -> v 0.477      brow      y 1.330 -> v 0.581
- *   nose base   y 1.2705 -> v 0.305      mouth     y 1.245 -> v 0.186
- *   eye offset  x +-0.0265 -> u 0.25 +- 0.044 (asin(x / rx) around the ring)
+ * Every feature is placed through `skull.ts`, i.e. through the SAME table the
+ * head geometry is lathed from, using the exact inverse of the lathe mapping.
+ * The previous version hard-coded one head circumference for the whole atlas,
+ * which (a) drifted from the geometry whenever the profile was retuned and
+ * (b) applied the eye-line circumference to the mouth, where the skull is 30%
+ * narrower — so the painted mouth came out a third too small.
  *
  * The eyeballs, lids, lashes and brows are GEOMETRY (see mesh.ts) — a painted
  * eye on a smooth lathe collapses into a dark smear two mip levels down, which

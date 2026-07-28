@@ -274,9 +274,13 @@ const FRAG_SURFACE = /* glsl */ `
   // valley wall (a sub-pixel ripple field is pure aliasing, and that speckled
   // noise on the distant wall was exactly this band surviving to 240 m), and the
   // metre-scale drift structure survives furthest.
-  float sf_fadeFine = 1.0 - smoothstep( uDetailFade.x * 0.45, uDetailFade.x, sf_dist );
-  float sf_fadeMid  = 1.0 - smoothstep( uDetailFade.y * 0.35, uDetailFade.y, sf_dist );
-  float sf_fadeRipple = 1.0 - smoothstep( uDetailFade.x * 0.9, uDetailFade.x * 2.6, sf_dist );
+  float sf_fadeFine = 1.0 - smoothstep( uDetailFade.x * 0.40, uDetailFade.x, sf_dist );
+  float sf_fadeMid  = 1.0 - smoothstep( uDetailFade.y * 0.30, uDetailFade.y, sf_dist );
+  // The ripple band is the finest thing that survives past the near field, so it
+  // is the first to alias. It now ends at 1.6x the fine range (was 2.6x): with
+  // fadeFine = 22 m that is 35 m, i.e. gone five times over before the far valley
+  // wall at 200-400 m, where its decimetre crests are far below one pixel.
+  float sf_fadeRipple = 1.0 - smoothstep( uDetailFade.x * 0.6, uDetailFade.x * 1.6, sf_dist );
 
   vec2 sf_uv = sf_wp.xz;
   #ifdef SNOW_PARALLAX
@@ -340,7 +344,16 @@ const FRAG_SURFACE = /* glsl */ `
   // on. Instead, fade the projected detail out as the face stands up: steep snow
   // resolves to its geometry (which is where the interesting shape is anyway),
   // and the rock and ice paths — both already triplanar — take over.
-  float sf_flat = smoothstep( 0.25, 0.75, sf_wn.y );
+  //
+  // The gate used to open at n.y = 0.25 and be fully open by 0.75, which left a
+  // 41°-70° band of wall carrying half to full-strength projected detail — and at
+  // 60° the projection is stretched 2x, which is exactly the diagonal/vertical
+  // hatching the valley walls and seracs still showed (worst on the mobile tier,
+  // where the coarser tessellation makes each face larger and flatter so a single
+  // smeared sample covers more pixels). 0.45-0.86 means anything steeper than
+  // ~55° gets essentially none of it and only genuinely walkable ground (< ~31°)
+  // gets all of it, which is the only place the projection is honest.
+  float sf_flat = smoothstep( 0.45, 0.86, sf_wn.y );
 
   // Footprints. Gated by distance because it costs five taps and is invisible
   // beyond the player's immediate surroundings.
@@ -356,21 +369,40 @@ const FRAG_SURFACE = /* glsl */ `
   }
 
   // ---- snow normal ------------------------------------------------------
-  // Amplitude budget, deliberately weighted towards the LOW frequencies: the
-  // eye reads snow form from metre-scale drift, and the high bands only need to
-  // be present, not dominant. The previous weighting put 0.95 on a single 3.2 m
-  // ripple band, which out-shouted every other scale and flattened the surface
-  // into one uniform brushed-metal texture.
-  // The mid band is the 70 cm worley lump field, and it is the "cottage cheese"
-  // risk: with the sun only 30° up, a normal perturbation of this amplitude
-  // swings N·L between 0 and 0.9 across a single lump, so every lump gets a hard
-  // blue shadow side. It has to stay a minor voice.
+  // AMPLITUDE BUDGET — this is the DARK MOTTLING.
+  //
+  // These weights are all applied to gradients baked at a fixed strength "per
+  // texel of the source texture", so a band's *world* slope is its weight divided
+  // by its tile length. The macro band is sampled at a 46 m tile and carried a
+  // weight of 0.72 — the largest in the set — which asks a 10-15 m drift bank to
+  // present the same face slope as a 20 cm ripple. snowPerturb() then tilts the
+  // normal by atan(|grad|), so a typical macro gradient of 0.3 x 0.72 tilted flat
+  // ground by ~12-25°. With the sun only 30° up, N·L on level snow swings from
+  // cos(30-25) = 1.0 down to cos(30+25) = 0.57 — a 2x tonal swing at 10 m scale,
+  // which is precisely the large grey-blue "camouflage" patchwork, and once N·L
+  // drops under 0.30 the (correctly blue) sky-fill takes over and the patch goes
+  // frankly dark. It was never a texture-colour problem: snow albedo here varies
+  // by 6%, the mottle was 240%.
+  //
+  // Measured on the real baked textures over a 26 m patch of level ground
+  // (linear luminance percentiles, full lighting model, pre-tonemap):
+  //     old weights  p5 0.315  p50 0.726  p95 1.155   p95/p5 = 3.67
+  //     these        p5 0.509  p50 0.798  p95 1.063   p95/p5 = 2.09
+  // Zeroing each band in turn identified macro as the dominant offender by a
+  // wide margin (3.67 -> 2.65 on its own). Real sunlit windblown snow holds
+  // roughly a stop of tonal range across a field, which is what 2.09 pre-tonemap
+  // lands on; the structure is all still there, it just no longer reads as mud.
+  //
+  // Still deliberately weighted towards the LOW frequencies — the eye reads snow
+  // form from metre-scale drift — but the low band no longer pretends to be a
+  // cliff. The fine and ripple bands are halved as well: at 5 mm/texel they were
+  // what gave the near field its corduroy / brushed-fabric weave.
   vec2 sf_grad =
-      ( sf_fine.ba  * 2.0 - 1.0 ) * ( 0.28 * sf_fadeFine )
-    + ( sf_mid.ba   * 2.0 - 1.0 ) * ( 0.32 * sf_fadeMid )
-    + ( sf_macro.ba * 2.0 - 1.0 ) * 0.72
-    + snowWindUnrot( sf_sas.ba   * 2.0 - 1.0 ) * ( 0.58 * sf_windMask * sf_fadeMid * sf_sasPatch )
-    + snowWindUnrot( sf_sasHi.ba * 2.0 - 1.0 ) * ( 0.20 * sf_windMask * sf_fadeRipple * sf_sasPatch );
+      ( sf_fine.ba  * 2.0 - 1.0 ) * ( 0.16 * sf_fadeFine )
+    + ( sf_mid.ba   * 2.0 - 1.0 ) * ( 0.20 * sf_fadeMid )
+    + ( sf_macro.ba * 2.0 - 1.0 ) * 0.30
+    + snowWindUnrot( sf_sas.ba   * 2.0 - 1.0 ) * ( 0.30 * sf_windMask * sf_fadeMid * sf_sasPatch )
+    + snowWindUnrot( sf_sasHi.ba * 2.0 - 1.0 ) * ( 0.10 * sf_windMask * sf_fadeRipple * sf_sasPatch );
   sf_grad *= sf_flat;
   // Footprints cut in hard and only ever exist on walkable ground, so they are
   // added after the flatness gate rather than being scaled by it.
@@ -381,8 +413,22 @@ const FRAG_SURFACE = /* glsl */ `
   // Snow sheds off steep ground. The macro noise shifts the snow line locally so
   // the boundary is ragged and snow survives in gullies and behind ribs.
   float sf_steep = 1.0 - sf_wn.y;
-  float sf_thr = uRockLook.x + ( sf_macro.r - 0.5 ) * 0.20;
+  // Jitter reduced from 0.20 to 0.12: at 0.20 the local snow line could wander to
+  // 1 - 0.37 = 0.63 n.y (a 51° face) on the terrain material, and combined with
+  // the 0.17 blend width the *foot* of the rock ramp reached ground gentle enough
+  // to walk on. Snow does not shed off ground you can stand on.
+  float sf_thr = uRockLook.x + ( sf_macro.r - 0.5 ) * 0.12;
   float sf_rock = smoothstep( sf_thr, sf_thr + uRockLook.y, sf_steep );
+  // HARD SLOPE GATE. Rock albedo is 4-7x darker than snow, so even 5% of it
+  // leaking onto level ground reads as a dirt stain — and nothing else in this
+  // shader can darken snow that way. This gate is exactly 0 below 0.30x the
+  // material's own snow-line threshold and exactly 1 above 0.62x it, so it cannot
+  // change any face that was already rock (the ramp proper starts at 1.0x), while
+  // making it arithmetically impossible for flat or gently sloping snow to pick up
+  // rock tone. Scaling it by the material's own threshold keeps it correct for the
+  // boulder material (threshold 0.13, so its snow-covered flat tops stay snow) and
+  // for the distant peaks (0.52) without a second uniform.
+  sf_rock *= smoothstep( uRockLook.x * 0.30, uRockLook.x * 0.62, sf_steep );
 
   // Mean linear reflectance of the rock texture, used as the far-distance
   // resolve target and as the fallback when the triplanar taps are skipped.
@@ -455,10 +501,15 @@ const FRAG_SURFACE = /* glsl */ `
   // Gated by sf_flat as well, for the same reason the normal is: on a vertical
   // face these are stripes, and a striped occlusion pattern is even more visible
   // than a striped normal because it survives into the shadowed side.
+  // Amplitudes cut by ~40% along with the normal bands they belong to: at
+  // 0.16/0.11/0.08 the three could stack to a 35% multiply, and because this is a
+  // straight albedo multiply it darkened the *sunlit* side of the mottle as well,
+  // adding to a swing the normals had already over-driven. 0.10/0.08/0.05 caps the
+  // stack at 23%, which still gives the drift structure its form.
   float sf_ao = 1.0 - sf_flat * (
-      ( 1.0 - sf_mid.r ) * 0.16 * sf_fadeMid
-    + ( 1.0 - sf_macro.r ) * 0.11
-    + ( 1.0 - sf_sas.r ) * 0.08 * sf_windMask * sf_fadeMid * sf_sasPatch );
+      ( 1.0 - sf_mid.r ) * 0.10 * sf_fadeMid
+    + ( 1.0 - sf_macro.r ) * 0.08
+    + ( 1.0 - sf_sas.r ) * 0.05 * sf_windMask * sf_fadeMid * sf_sasPatch );
 
   vec3 sf_snowAlb = uSnowAlbedo * mix( 0.97, 0.94 + sf_macro.r * 0.06, sf_flat ) * sf_ao;
   // Compacted footprint interiors are denser: darker and bluer. The rim is
@@ -673,9 +724,15 @@ const DEFAULTS: Required<Omit<SnowLook, 'albedo' | 'color'>> = {
   iceRoughness: 0.16,
   iceReflection: 0.5,
   iceFlatten: 0.7,
-  // The mid band now has to be gone before the far valley wall (200-400 m out) or
-  // its sub-pixel structure aliases into the speckle that wall was showing.
-  fade: [26, 150],
+  // The mid band has to be gone WELL before the far valley wall (200-400 m out) or
+  // its sub-pixel structure aliases into the speckle that wall was showing. 150 m
+  // was not well before anything: the fade only *started* at 0.35 x 150 = 52 m and
+  // the band was still at half strength at 100 m, so a 70 cm lump field was being
+  // resolved at roughly one texel per pixel across the whole mid ground. At 100 m
+  // (fade starting at 30 m) the mid band is finished at less than half the distance
+  // to the nearest thing the eye reads as "far", and the 46 m macro band — which
+  // stays comfortably supra-pixel — carries the surface from there to the horizon.
+  fade: [22, 100],
   parallax: true,
   sparkleEnabled: true,
   flatShading: false,

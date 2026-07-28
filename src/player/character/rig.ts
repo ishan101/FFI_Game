@@ -16,6 +16,17 @@ import * as THREE from 'three';
  *    a bone's local axes identical to its parent's at rest, which is what lets
  *    the IK solver treat `bone.quaternion` as a plain parent-space rotation and
  *    lets the pose channels use intuitive euler angles.
+ *  - ARM SPLAY. The arm chain hangs at 7.7 degrees from vertical
+ *    (shoulder x 0.128 -> wrist x 0.172), which puts the wrists 0.344 m apart.
+ *    An earlier revision had the chain at 0.136 -> 0.228, i.e. 13 degrees of
+ *    splay and wrists 0.456 m apart on a 1.42 m child. That is the single
+ *    reason he read as having one arm: the shoulder joint sat *inside* the
+ *    jacket's own half-width, so the relaxed arm was swallowed by the torso
+ *    silhouette and only the flag arm — swung forward, clear of the body —
+ *    was visible at all. The relationship that has to hold is
+ *      arm centre x  >  torso half-width  >  arm centre x - arm radius
+ *    i.e. a relaxed arm overlaps the ribcage by about half its own width,
+ *    which is what a real arm does. mesh.ts is authored against that.
  *  - The legs have a deliberate 4.8 cm knee offset in +Z at bind time. A
  *    perfectly straight bind leg is singular for two-bone IK (the bend plane is
  *    undefined and the solver pops), so the rest pose is *almost* extended:
@@ -38,14 +49,14 @@ export const BIND: Record<BoneName, readonly [number, number, number]> = {
   head: [0, 1.196, 0.004],
 
   shoulderL: [0.045, 1.108, 0],
-  armL: [0.136, 1.078, 0],
-  forearmL: [0.192, 0.866, 0.006],
-  handL: [0.228, 0.68, 0.01],
+  armL: [0.128, 1.074, 0.004],
+  forearmL: [0.152, 0.862, 0.008],
+  handL: [0.172, 0.674, 0.012],
 
   shoulderR: [-0.045, 1.108, 0],
-  armR: [-0.136, 1.078, 0],
-  forearmR: [-0.192, 0.866, 0.006],
-  handR: [-0.228, 0.68, 0.01],
+  armR: [-0.128, 1.074, 0.004],
+  forearmR: [-0.152, 0.862, 0.008],
+  handR: [-0.172, 0.674, 0.012],
 
   thighL: [0.08, 0.72, 0.002],
   shinL: [0.086, 0.402, 0.048],

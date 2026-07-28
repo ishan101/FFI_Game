@@ -131,7 +131,9 @@ export class PropsSystem implements System {
       ice: 0,
       sss: 0.3,
       roughness: 0.82,
-      fade: [22, 140],
+      // Tightened with the terrain (see SnowMaterial DEFAULTS.fade): the mid band
+      // has to be finished long before the far valley wall or it aliases.
+      fade: [20, 95],
       scales: [1.1, 5.0, 26.0, 1.7],
     });
     // Pure snow: used for the geometric drapes, drifts, cornices and snow caps.
@@ -141,7 +143,7 @@ export class PropsSystem implements System {
       ice: 0.45,
       sss: 0.4,
       roughness: 0.8,
-      fade: [24, 150],
+      fade: [22, 100],
       scales: [1.0, 4.5, 24.0, 1.55],
     });
     // Glacier ice: smoother, bluer, strongly wind-scoured.
@@ -155,7 +157,7 @@ export class PropsSystem implements System {
       albedo: 0xdcebf6,
       sss: 0.52,
       roughness: 0.44,
-      fade: [26, 160],
+      fade: [24, 105],
       scales: [0.8, 3.4, 18.0, 1.35],
     });
     // Distant peaks: the detail scales are blown up by ~30x because these are
@@ -176,11 +178,14 @@ export class PropsSystem implements System {
     });
 
     const woodTex = makeWoodTexture(tier === 'mobile' ? 128 : 256, q.anisotropy);
+    // Half resolution: the dead trunks are thin poles seen at 60-250 m, so the
+    // second bake costs a fraction of a millisecond and no visible fidelity.
+    const deadWoodTex = makeWoodTexture(tier === 'mobile' ? 64 : 128, q.anisotropy, 1);
     const foliageTex = makePineFoliageTexture(tier === 'mobile' ? 128 : 256);
     const billboardTex = makeTreeBillboardTexture(tier === 'mobile' ? 128 : 256);
     const flagTex = makePrayerFlagTexture(tier === 'mobile' ? 256 : 512, tier === 'mobile' ? 64 : 128);
     const ragTex = makeMarkerRagTexture();
-    this.textures.push(woodTex, foliageTex, billboardTex, flagTex, ragTex);
+    this.textures.push(woodTex, deadWoodTex, foliageTex, billboardTex, flagTex, ragTex);
 
     const woodMat = new THREE.MeshStandardMaterial({
       map: woodTex,
@@ -188,18 +193,27 @@ export class PropsSystem implements System {
       metalness: 0,
     });
     const deadWoodMat = new THREE.MeshStandardMaterial({
-      map: woodTex,
-      // Sun-bleached, frost-shattered standing deadwood is silver-grey, not brown.
-      color: 0xc9cfd2,
+      // Sun-bleached, frost-shattered standing deadwood is silver-grey, not brown —
+      // and it needs its own bake, not a colour multiply on the brown one. The
+      // weathered palette is ~7% linear; multiplying it by 0xc9cfd2 (58% linear)
+      // took it to ~4%, and a 4% reflector rendered as a 2 px pole against snow is
+      // a black dash. These trunks straggle above the treeline right where the eye
+      // reads "distant trees", so they were a large part of the "dark specks and
+      // broken vertical dashes" defect. The bleached bake measures 21% linear.
+      map: deadWoodTex,
       roughness: 0.92,
       metalness: 0,
     });
     const foliageMat = new THREE.MeshStandardMaterial({
       map: foliageTex,
-      alphaMap: foliageTex,
-      // 0.42 was too aggressive even for the near LOD: a bough card seen at 60 m
-      // is already 6-8 px tall and its mip-reduced coverage sits right on the
-      // threshold, so the outer third of every spray popped in and out.
+      // NO alphaMap. three's <alphamap_fragment> multiplies alpha by the alphaMap's
+      // GREEN channel, and <map_fragment> has already multiplied in the map's own
+      // alpha — so binding the colour texture as its own alpha map multiplied the
+      // painted coverage by the sRGB green of the pixel. A needle stroke painted at
+      // alpha 0.95 with green 84/255 arrived at 0.95 x 0.33 = 0.31, i.e. sitting on
+      // the alpha test at mip 0 and failing it at every mip below that, so the
+      // needles were being discarded and only the snow blobs survived. The green
+      // channel is not a coverage signal; the alpha channel is.
       alphaTest: 0.3,
       side: THREE.DoubleSide,
       // Alpha-tested cards must punch the same hole in the shadow map or the tree
@@ -210,14 +224,17 @@ export class PropsSystem implements System {
     });
     const billboardMat = new THREE.MeshStandardMaterial({
       map: billboardTex,
-      alphaMap: billboardTex,
       // FAR LOD ALPHA. A far card covers 2-4 screen pixels, so it is sampled from
       // mip 5-6 where the ragged conifer silhouette has averaged down to ~0.2-0.35
       // coverage almost everywhere. At alphaTest 0.5 that failed the test across
       // the whole canopy and only the solid trunk column survived — the tree
-      // dissolved into a black vertical dash. 0.22 keeps the canopy; the texture
-      // now also pre-dilates its own coverage (see makeTreeBillboardTexture).
-      alphaTest: 0.22,
+      // dissolved into a dark vertical dash.
+      // As with the foliage above, there is deliberately NO alphaMap here: it
+      // sampled the green channel and multiplied the coverage a second time, which
+      // roughly squared the mip erosion this threshold exists to survive. With
+      // honest alpha plus the skirt that bakeAlphaCard() grows, 0.2 keeps the whole
+      // canopy at range while still cutting the card's empty corners.
+      alphaTest: 0.2,
       side: THREE.DoubleSide,
       shadowSide: THREE.DoubleSide,
       roughness: 0.85,

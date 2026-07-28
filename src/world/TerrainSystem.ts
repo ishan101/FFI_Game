@@ -58,9 +58,11 @@ export class TerrainSystem implements System, TerrainService {
     /** Wind-scoured ice amount. */
     ice: 1.0,
     /** Distances (m) at which fine and mid detail have fully faded. The mid band
-     *  has to be gone before the far valley wall or it aliases into speckle. */
-    fadeFine: 26,
-    fadeMid: 150,
+     *  has to be gone WELL before the far valley wall (200-400 m) or it aliases
+     *  into the speckle that wall was showing; 100 m finishes it at under half
+     *  that, and the 46 m macro band carries the surface to the horizon. */
+    fadeFine: 22,
+    fadeMid: 100,
     /** Visual depth multiplier for footprints. */
     deform: 1.0,
   };

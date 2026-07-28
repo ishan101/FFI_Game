@@ -6,6 +6,7 @@
 
 import * as THREE from 'three';
 import { mulberry32 } from '../../core/noise';
+import { bakeAlphaCard } from '../../materials/proceduralTextures';
 
 /**
  * Whole-tree silhouette for the distance LOD: a snow-laden conifer seen from the
@@ -15,7 +16,7 @@ import { mulberry32 } from '../../core/noise';
  * to render 8 screen pixels of it is the classic vegetation performance trap, and
  * the crossed-card version is indistinguishable past ~80 m.
  */
-export function makeTreeBillboardTexture(size = 256): THREE.CanvasTexture {
+export function makeTreeBillboardTexture(size = 256): THREE.DataTexture {
   const c = document.createElement('canvas');
   c.width = c.height = size;
   const g = c.getContext('2d')!;
@@ -39,10 +40,18 @@ export function makeTreeBillboardTexture(size = 256): THREE.CanvasTexture {
   // must NOT pre-bake it or near billboards go milky.
   const NEEDLE_DARK = '#4a5f52';
   const NEEDLE_LIT = '#6a7d70';
-  const SNOW = 'rgba(238,245,252,0.95)';
+  // Opaque: at 2-4 screen pixels the snow load IS the tree, and every fraction of
+  // alpha it gives up is coverage the distance mips cannot afford.
+  const SNOW = '#eef5fc';
 
   // Trunk first, so foliage tiers overlap it. Frost-silvered bark, not tar.
-  g.fillStyle = '#575046';
+  // #575046 is 8.6% linear — DARKER than the needle mass beside it (10.3%), and
+  // the trunk is the one part of the card that is solidly opaque, so it is the
+  // part that survives minification best. Making the most persistent feature the
+  // darkest one is what turned a distant tree into a dark vertical dash. #6d665b
+  // is 13.5% linear: still reads as wet, frost-streaked bark, but it can no longer
+  // be the darkest thing on the mountain.
+  g.fillStyle = '#6d665b';
   g.fillRect(cx - size * 0.016, size * 0.55, size * 0.032, size * 0.45);
 
   const tiers = 9;
@@ -103,7 +112,7 @@ export function makeTreeBillboardTexture(size = 256): THREE.CanvasTexture {
 
     // Individual pillows of snow caught along the bough tips, so the white edge
     // is lumpy rather than a clean sweep.
-    g.fillStyle = 'rgba(250,253,255,0.96)';
+    g.fillStyle = '#fafdff';
     for (let k = 0; k < 7; k++) {
       const u = (rand() - 0.5) * 2 * halfW * 0.95;
       const r = size * (0.012 + rand() * 0.026) * (0.5 + f);
@@ -113,11 +122,14 @@ export function makeTreeBillboardTexture(size = 256): THREE.CanvasTexture {
     }
   }
 
-  const t = new THREE.CanvasTexture(c);
-  t.colorSpace = THREE.SRGBColorSpace;
-  t.wrapS = t.wrapT = THREE.ClampToEdgeWrapping;
-  t.anisotropy = 4;
-  return t;
+  // The stroke widening above only helps the mip levels a near-LOD card samples.
+  // The far LOD samples mip 4-6, where the *background* of the card dominates every
+  // average: a canvas stores transparent texels as premultiplied black, so those
+  // mips were mixing this tree with black and delivering a dark speck no matter
+  // what colour the needles were painted. bakeAlphaCard() floods the background
+  // with the card's own colour and grows a soft alpha skirt; both are what make the
+  // reduced mips resolve to "small pale snowy tree" instead of "dark dash".
+  return bakeAlphaCard(c.getContext('2d')!, { alphaGrow: 3 });
 }
 
 /**

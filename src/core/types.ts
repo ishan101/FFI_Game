@@ -249,6 +249,13 @@ export interface PlayerService {
   setState(s: PlayerState): void;
   kill(reason: 'wrong-answer' | 'fall'): void;
   /** Registered colliders the capsule resolves against. */
+  /**
+   * Read-only view of the registered colliders. The camera rig needs this: its
+   * boom used to sample only the terrain height, so it would happily push the
+   * lens inside a solid gameplay object (a play-test ended up *inside* a
+   * checkpoint sign, filling the screen with blown-up letters).
+   */
+  readonly colliders: readonly BoxCollider[];
   addCollider(c: BoxCollider): void;
   removeCollider(c: BoxCollider): void;
 }

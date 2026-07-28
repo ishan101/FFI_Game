@@ -17,7 +17,7 @@
  */
 
 import * as THREE from 'three';
-import { Simplex, fbm2, mulberry32, saturate, smoothstep, worley2 } from '../core/noise';
+import { Simplex, clamp, fbm2, lerp, mulberry32, saturate, smoothstep, worley2 } from '../core/noise';
 
 /* ------------------------------------------------------------------ */
 /* Field helpers                                                      */
@@ -97,6 +97,139 @@ function makeTexture(data: Uint8Array, size: number, anisotropy: number, srgb = 
   t.generateMipmaps = true;
   t.anisotropy = anisotropy;
   t.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+  t.needsUpdate = true;
+  return t;
+}
+
+/* ------------------------------------------------------------------ */
+/* Alpha-tested cards                                                 */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Finish an alpha-tested foliage/billboard card drawn on a canvas.
+ *
+ * WHY THIS EXISTS — ALPHA BLEEDING. A 2D canvas stores colour *premultiplied*, so
+ * every fully transparent texel is (0,0,0,0): its colour is literally black. GPU
+ * mipmap generation averages RGB and A independently and knows nothing about
+ * coverage, so each mip level mixes the card's real colour with that black
+ * background. A conifer card is ~70% background, so by mip 4-5 — which is what a
+ * 2-4 pixel distant tree samples — the surviving colour has been dragged 3/4 of
+ * the way to black. That is the "distant trees are black specks" defect, and no
+ * amount of re-authoring the needle colour can fix it: the colour being sampled
+ * at range is not the colour that was painted.
+ *
+ * Two corrections, both standard practice for alpha-tested vegetation:
+ *
+ *  1. COLOUR DILATION. Flood every transparent texel with the colour of its
+ *     nearest opaque texel (breadth-first from the silhouette, so the whole
+ *     background ends up carrying tree colour) while leaving alpha at zero. The
+ *     mip chain then averages tree colour with tree colour, and a distant card
+ *     resolves to the tree's mean tone instead of to black.
+ *
+ *  2. ALPHA DILATION. A ragged silhouette loses coverage under minification, so
+ *     the alpha test starts rejecting the whole canopy and only the solid trunk
+ *     column survives — the "broken vertical dashes". Growing a soft alpha skirt
+ *     of a few texels means the reduced mips still carry enough coverage to pass.
+ *
+ * Returns a DataTexture rather than a CanvasTexture because the pixels have to be
+ * rewritten before upload.
+ */
+export function bakeAlphaCard(
+  g: CanvasRenderingContext2D,
+  opts: { alphaGrow?: number; anisotropy?: number } = {},
+): THREE.DataTexture {
+  const w = g.canvas.width;
+  const h = g.canvas.height;
+  const src = g.getImageData(0, 0, w, h).data;
+  const px = new Uint8Array(src.length);
+  px.set(src);
+  const n = w * h;
+
+  // ---- 1. soft alpha skirt ------------------------------------------
+  // Each pass adds one texel of coverage at 62% of its neighbour's alpha, so the
+  // silhouette grows by well under 1% of the card while the *area* of non-zero
+  // alpha (which is what a mip average measures) grows a lot.
+  const grow = opts.alphaGrow ?? 2;
+  const alpha = new Uint8Array(n);
+  for (let i = 0; i < n; i++) alpha[i] = px[i * 4 + 3];
+  for (let pass = 0; pass < grow; pass++) {
+    const prev = alpha.slice();
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const k = y * w + x;
+        if (prev[k] >= 250) continue;
+        let m = 0;
+        if (x > 0) m = Math.max(m, prev[k - 1]);
+        if (x < w - 1) m = Math.max(m, prev[k + 1]);
+        if (y > 0) m = Math.max(m, prev[k - w]);
+        if (y < h - 1) m = Math.max(m, prev[k + w]);
+        const v = Math.round(m * 0.62);
+        if (v > prev[k]) alpha[k] = v;
+      }
+    }
+  }
+
+  // ---- 2. colour dilation -------------------------------------------
+  // Seeded from the texels that were painted opaque enough to carry a colour, so
+  // the growth above inherits colour too.
+  const filled = new Uint8Array(n);
+  let queue = new Int32Array(n);
+  let qn = 0;
+  for (let i = 0; i < n; i++) {
+    if (src[i * 4 + 3] > 8) {
+      filled[i] = 1;
+      queue[qn++] = i;
+    }
+  }
+  if (qn > 0) {
+    while (qn > 0) {
+      const next = new Int32Array(n);
+      let nn = 0;
+      for (let q = 0; q < qn; q++) {
+        const k = queue[q];
+        const x = k % w;
+        const y = (k - x) / w;
+        for (let d = 0; d < 4; d++) {
+          const nx = x + (d === 0 ? -1 : d === 1 ? 1 : 0);
+          const ny = y + (d === 2 ? -1 : d === 3 ? 1 : 0);
+          if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
+          const m = ny * w + nx;
+          if (filled[m]) continue;
+          filled[m] = 1;
+          px[m * 4] = px[k * 4];
+          px[m * 4 + 1] = px[k * 4 + 1];
+          px[m * 4 + 2] = px[k * 4 + 2];
+          next[nn++] = m;
+        }
+      }
+      queue = next;
+      qn = nn;
+    }
+  }
+
+  for (let i = 0; i < n; i++) px[i * 4 + 3] = alpha[i];
+
+  // ---- 3. row order -------------------------------------------------
+  // A CanvasTexture has flipY = true, so v = 0 samples the BOTTOM canvas row —
+  // which is what these cards are authored against (trunk at the bottom, crown at
+  // the top). UNPACK_FLIP_Y_WEBGL is not dependable for raw pixel uploads, so the
+  // flip is done here instead of asking the driver for it: row 0 of the buffer is
+  // the last canvas row, and flipY stays false. Get this wrong and every tree in
+  // the level renders upside down.
+  const flipped = new Uint8Array(px.length);
+  const rowBytes = w * 4;
+  for (let y = 0; y < h; y++) {
+    flipped.set(px.subarray((h - 1 - y) * rowBytes, (h - y) * rowBytes), y * rowBytes);
+  }
+
+  const t = new THREE.DataTexture(flipped, w, h, THREE.RGBAFormat);
+  t.flipY = false;
+  t.wrapS = t.wrapT = THREE.ClampToEdgeWrapping;
+  t.magFilter = THREE.LinearFilter;
+  t.minFilter = THREE.LinearMipmapLinearFilter;
+  t.generateMipmaps = true;
+  t.colorSpace = THREE.SRGBColorSpace;
+  t.anisotropy = opts.anisotropy ?? 4;
   t.needsUpdate = true;
   return t;
 }
@@ -354,8 +487,22 @@ export function makeRockTextures(
 /* Props                                                              */
 /* ------------------------------------------------------------------ */
 
-/** Weathered timber for route markers, ladders and buried expedition debris. */
-export function makeWoodTexture(size: number, anisotropy: number): THREE.DataTexture {
+/**
+ * Weathered timber for route markers, ladders and buried expedition debris.
+ *
+ * `bleach` (0..1) lerps the palette from oiled/weathered brown towards the silver
+ * grey of standing deadwood. It is a palette parameter rather than a material
+ * colour multiply because a colour multiply can only ever make a texture darker:
+ * the brown palette bottoms out around 5% linear reflectance, and a 5% reflector
+ * seen as a 2 px pole at 200 m is a black dash on white snow no matter what the
+ * light is doing. Sun-bleached, frost-shattered deadwood measures 18-25% linear,
+ * and that is what `bleach = 1` delivers (measured mean 0.21 linear).
+ */
+export function makeWoodTexture(
+  size: number,
+  anisotropy: number,
+  bleach = 0,
+): THREE.DataTexture {
   const n = new Simplex(2255);
   const period = 4;
   const rings = bakeField(size, period, (x, y) => {
@@ -363,13 +510,16 @@ export function makeWoodTexture(size: number, anisotropy: number): THREE.DataTex
     const warp = fbm2(n, x * 3.2, y * 0.6, { octaves: 3 }) * 0.4;
     return Math.sin((x + warp) * Math.PI * 9) * 0.5 + 0.5 + fbm2(n, x * 12, y * 3, { octaves: 2 }) * 0.35;
   });
+  const b = clamp(bleach, 0, 1);
   const data = new Uint8Array(size * size * 4);
   for (let i = 0; i < size * size; i++) {
     const v = rings[i];
-    // Sun-bleached, frost-cracked pine: grey-brown, low saturation.
-    data[i * 4] = byte(0.26 + v * 0.20);
-    data[i * 4 + 1] = byte(0.20 + v * 0.16);
-    data[i * 4 + 2] = byte(0.155 + v * 0.12);
+    // Weathered pine: grey-brown, low saturation. Values are sRGB display values.
+    // Bleached target is a near-neutral silver: the grain survives as tone, but the
+    // mean lands at sRGB ~0.49 (linear ~0.21) instead of sRGB ~0.36 (linear ~0.075).
+    data[i * 4] = byte(lerp(0.26, 0.42, b) + v * lerp(0.20, 0.14, b));
+    data[i * 4 + 1] = byte(lerp(0.20, 0.425, b) + v * lerp(0.16, 0.14, b));
+    data[i * 4 + 2] = byte(lerp(0.155, 0.43, b) + v * lerp(0.12, 0.13, b));
     data[i * 4 + 3] = 255;
   }
   return makeTexture(data, size, anisotropy, true);
@@ -430,7 +580,7 @@ export function makePrayerFlagTexture(width = 512, height = 128): THREE.CanvasTe
 }
 
 /** Snow-laden conifer foliage card: needle clusters with white loading on top. */
-export function makePineFoliageTexture(size = 256): THREE.CanvasTexture {
+export function makePineFoliageTexture(size = 256): THREE.DataTexture {
   const c = document.createElement('canvas');
   c.width = c.height = size;
   const g = c.getContext('2d')!;
@@ -474,11 +624,9 @@ export function makePineFoliageTexture(size = 256): THREE.CanvasTexture {
     g.fill();
   }
 
-  const t = new THREE.CanvasTexture(c);
-  t.colorSpace = THREE.SRGBColorSpace;
-  t.wrapS = t.wrapT = THREE.ClampToEdgeWrapping;
-  t.anisotropy = 4;
-  return t;
+  // Needle sprays are 1.5-3 px strokes on a mostly empty card, so they are the
+  // worst case for both alpha bleeding and coverage loss: see bakeAlphaCard.
+  return bakeAlphaCard(g, { alphaGrow: 2 });
 }
 
 

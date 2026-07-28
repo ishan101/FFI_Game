@@ -84,6 +84,15 @@ export class SkinnedGeometryBuilder {
   /** Vertex pairs that are geometrically identical (tube seams). Their normals
    *  are averaged after computeVertexNormals or a shading seam shows up. */
   private seams: [number, number][] = [];
+  /**
+   * Vertex ranges whose normals are supplied by the source geometry rather than
+   * derived from the triangles. Every blob (nose, ear, hair tuft, mitten,
+   * eyeball) is a sphere, and a sphere's true normal is known exactly — using it
+   * gives a perfectly smooth blob with no wrap seam, where re-deriving it from
+   * an appended triangle soup gives a faceted lump. This is applied *after*
+   * computeVertexNormals, which would otherwise overwrite it.
+   */
+  private authoredNormals: { start: number; data: number[] }[] = [];
 
   constructor(private readonly boneIndex: Record<BoneName, number>) {}
 
@@ -215,6 +224,11 @@ export class SkinnedGeometryBuilder {
    * Appends an arbitrary geometry (spheres for the pom-pom, nose, ears...) with
    * a single weight set. `uv` pins every vertex to one texel so a small blob can
    * borrow a flat region of a hand-painted atlas instead of smearing it.
+   *
+   * The source index is PRESERVED. Expanding every blob to a triangle soup cost
+   * 6x the vertices and — worse — made computeVertexNormals produce per-face
+   * normals, so every sphere on him rendered faceted. `smooth` additionally
+   * carries the source normals through the (non-uniform) placement matrix.
    */
   addGeometry(
     geo: THREE.BufferGeometry,
@@ -224,24 +238,44 @@ export class SkinnedGeometryBuilder {
     uv?: readonly [number, number],
     /** Constant occlusion, or a function of the *placed* vertex position. */
     shade?: number | ((x: number, y: number, z: number) => number),
+    /** Use the source geometry's own normals (round blobs). Off for boxes. */
+    smooth = false,
   ): void {
-    const src = geo.index ? geo.toNonIndexed() : geo;
-    const p = src.getAttribute('position') as THREE.BufferAttribute;
-    const suv = src.getAttribute('uv') as THREE.BufferAttribute | undefined;
+    const p = geo.getAttribute('position') as THREE.BufferAttribute;
+    const suv = geo.getAttribute('uv') as THREE.BufferAttribute | undefined;
+    const sn = geo.getAttribute('normal') as THREE.BufferAttribute | undefined;
     const base = this.vertexCount;
     const t = new THREE.Vector3();
+    const n = new THREE.Vector3();
+    // Normals transform by the inverse transpose; the blobs are scaled
+    // non-uniformly, so using the plain matrix would skew every normal.
+    const nm = new THREE.Matrix3().getNormalMatrix(matrix);
+    const normals: number[] | null = smooth && sn ? [] : null;
     for (let i = 0; i < p.count; i++) {
       t.fromBufferAttribute(p, i).applyMatrix4(matrix);
       const u = uv ? uv[0] : suv ? suv.getX(i) : 0.5;
       const v = uv ? uv[1] : suv ? suv.getY(i) : 0.5;
       const sh = shade === undefined ? 1 : typeof shade === 'number' ? shade : shade(t.x, t.y, t.z);
       this.vertex(t.x, t.y, t.z, u, v, w, color, sh);
+      if (normals && sn) {
+        n.fromBufferAttribute(sn, i).applyMatrix3(nm);
+        const l = n.length();
+        if (l > 1e-8) n.divideScalar(l);
+        else n.set(0, 1, 0);
+        normals.push(n.x, n.y, n.z);
+      }
     }
-    for (let i = 0; i < p.count; i++) this.idx.push(base + i);
-    if (src !== geo) src.dispose();
+    const src = geo.index;
+    if (src) {
+      for (let i = 0; i < src.count; i++) this.idx.push(base + src.getX(i));
+    } else {
+      for (let i = 0; i < p.count; i++) this.idx.push(base + i);
+    }
+    if (normals) this.authoredNormals.push({ start: base, data: normals });
   }
 
-  build(): THREE.BufferGeometry {
+  build(name = 'character'): THREE.BufferGeometry {
+    this.sanitise(name);
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.Float32BufferAttribute(this.pos, 3));
     g.setAttribute('uv', new THREE.Float32BufferAttribute(this.uv, 2));
@@ -251,8 +285,46 @@ export class SkinnedGeometryBuilder {
     g.setIndex(this.idx);
     g.computeVertexNormals();
     this.weldSeamNormals(g);
+    this.applyAuthoredNormals(g);
     g.computeBoundingSphere();
     return g;
+  }
+
+  /**
+   * Last line of defence against a NaN vertex. A single non-finite position
+   * poisons computeBoundingSphere (radius NaN), and three then culls or fails to
+   * draw the whole mesh — a previous revision of this character shipped exactly
+   * that. Any displace/tint callback that divides by zero or takes a root of a
+   * negative gets caught here, loudly, instead of silently deleting the boy.
+   */
+  private sanitise(name: string): void {
+    let bad = 0;
+    for (let i = 0; i < this.pos.length; i++) {
+      if (!Number.isFinite(this.pos[i])) {
+        this.pos[i] = 0;
+        bad++;
+      }
+    }
+    for (let i = 0; i < this.uv.length; i++) if (!Number.isFinite(this.uv[i])) this.uv[i] = 0;
+    for (let i = 0; i < this.col.length; i++) {
+      if (!Number.isFinite(this.col[i])) this.col[i] = 0;
+    }
+    for (let i = 0; i < this.sw.length; i++) if (!Number.isFinite(this.sw[i])) this.sw[i] = 0;
+    if (bad > 0) {
+      console.error(`[character] ${bad} non-finite vertex components in "${name}" — clamped to 0`);
+    }
+  }
+
+  private applyAuthoredNormals(g: THREE.BufferGeometry): void {
+    if (this.authoredNormals.length === 0) return;
+    const n = g.getAttribute('normal') as THREE.BufferAttribute;
+    for (const run of this.authoredNormals) {
+      const count = run.data.length / 3;
+      for (let i = 0; i < count; i++) {
+        n.setXYZ(run.start + i, run.data[i * 3], run.data[i * 3 + 1], run.data[i * 3 + 2]);
+      }
+    }
+    n.needsUpdate = true;
   }
 
   /** Averages normals across duplicated seam vertices to hide the wrap line. */

@@ -49,7 +49,9 @@ export class PlayerSystem implements System, PlayerService {
   gait = 0;
   yaw = 0;
 
-  private colliders: BoxCollider[] = [];
+  /** Public so the camera rig can keep its boom out of gameplay geometry.
+   *  Mutated only through addCollider/removeCollider. */
+  readonly colliders: BoxCollider[] = [];
   private controlEnabled = true;
   private coyote = 0;
   private jumpBuffer = 0;

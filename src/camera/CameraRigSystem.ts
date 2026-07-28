@@ -355,13 +355,42 @@ export class CameraRigSystem implements System, CameraRigService {
   private clearBoomLength(ctx: GameContext, wanted: number): number {
     const terrain = ctx.services.get('terrain');
     if (!terrain) return wanted;
+    // Solid gameplay geometry matters as much as the ground. Sampling only the
+    // heightfield is why a play-test ended up with the lens INSIDE a checkpoint
+    // sign, filling the screen with blown-up letters: the sign is a collider, not
+    // terrain, so the boom walked straight through it.
+    const player = ctx.services.get('player');
+    const solids = player?.colliders;
+
     let ok = wanted;
     for (let i = 1; i <= BOOM_SAMPLES; i++) {
       const t = (i / BOOM_SAMPLES) * wanted;
       const x = this.smoothTarget.x + _dir.x * t;
       const y = this.smoothTarget.y + _dir.y * t;
       const z = this.smoothTarget.z + _dir.z * t;
-      if (y < terrain.height(x, z) + BOOM_CLEARANCE) {
+
+      let blocked = y < terrain.height(x, z) + BOOM_CLEARANCE;
+
+      if (!blocked && solids) {
+        // Inflate each box by the clearance so the lens stops short of a face
+        // rather than grazing it (a near-plane sliver of wall is as bad as being
+        // inside it).
+        const c = BOOM_CLEARANCE;
+        for (let k = 0; k < solids.length; k++) {
+          const b = solids[k];
+          if (!b.enabled) continue;
+          if (
+            x > b.min.x - c && x < b.max.x + c &&
+            y > b.min.y - c && y < b.max.y + c &&
+            z > b.min.z - c && z < b.max.z + c
+          ) {
+            blocked = true;
+            break;
+          }
+        }
+      }
+
+      if (blocked) {
         // Stop at the last sample that was clear.
         ok = ((i - 1) / BOOM_SAMPLES) * wanted;
         break;
