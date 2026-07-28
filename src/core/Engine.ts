@@ -249,6 +249,14 @@ export class Engine {
       services: this.ctx.services,
       /** Reach a concrete system by name, for shots that need internals. */
       system: (name: string) => this.systems.find((s) => s.name === name),
+      /**
+       * The Input instance, so a playtest can drive `setVirtualStick` directly.
+       * Synthesised KeyboardEvents work too, but they go through the whole DOM
+       * listener path; driving the stick is the same route the touch controls
+       * use and removes that plumbing as a variable when a test disagrees with
+       * what a human sees.
+       */
+      input: this.input,
       /** Shot snippets are authored against the three.js API. */
       THREE,
       stats: () => ({

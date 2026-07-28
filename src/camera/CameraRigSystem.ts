@@ -180,7 +180,21 @@ export class CameraRigSystem implements System, CameraRigService {
     // Ease the orbit round behind the boy so the plinths are actually in front
     // of the lens — until the player takes over (see frameAutoYaw above).
     if (w > 0.01 && this.frameAutoYaw) {
-      const wantYaw = Math.atan2(this.smoothTarget.x, this.smoothTarget.z - padZ);
+      // Aim down the ROUTE, not at the cluster centre from wherever he happens to
+      // be standing. Using the true distance to the pads (`smoothTarget.z - padZ`)
+      // divides by a shrinking number, so a 2.4 m lateral offset becomes
+      // atan2(-2.4, 2) = 50 degrees of yaw by the time he reaches the gate. That
+      // swings the camera hard sideways AND — because movement is camera-relative
+      // — rotates "forward" off the route, walking the player into the ice pillar
+      // beside his lane instead of onto the plinth. A playtest proved the gate was
+      // unreachable because of exactly this.
+      //
+      // A fixed reference distance keeps the correction gentle and, crucially,
+      // stable as he closes in: a full half-lane offset now yaws ~7 degrees.
+      const wantYaw = Math.atan2(
+        clamp(this.smoothTarget.x, -FRAME_YAW_MAX_X, FRAME_YAW_MAX_X),
+        FRAME_YAW_REF_DIST,
+      );
       this.orbitYaw = dampAngle(this.orbitYaw, wantYaw, 2.2 * w, dt);
     }
 
@@ -287,9 +301,16 @@ export class CameraRigSystem implements System, CameraRigService {
     const terrain = ctx.services.get('terrain');
     const tanHalfFov = Math.tan(THREE.MathUtils.degToRad(ctx.camera.fov) * 0.5);
 
-    // Slide the aim half-way to the lane group's centre line so an approach up
-    // an outer lane still frames all four, and a touch towards the platforms.
-    const ax = this.smoothTarget.x * 0.5;
+    // The aim NEVER moves laterally. It used to slide half-way to the lane
+    // group's centre line, which framed the cluster nicely and broke the game:
+    // movement is camera-relative, so rotating the look direction sideways
+    // rotates "forward" with it. A playtest measured the ground-projected camera
+    // forward at z = -0.92 (a ~23 degree lateral component) while the player held
+    // forward — he drifted out of his 3 m lane into the 4.8 m ice pillar beside
+    // it, which side-blocks at every height, and the gate became unreachable.
+    // Framing is a VERTICAL problem (get the plinths out from under the banner);
+    // solving it horizontally is what cost us the level.
+    const ax = this.smoothTarget.x;
     const az = this.smoothTarget.z + (padZ - this.smoothTarget.z) * 0.25;
     const dHoriz = Math.max(0.75, Math.hypot(ax - camPos.x, az - camPos.z));
 
@@ -389,6 +410,11 @@ const FRAME_MAX_PULLBACK = 7.5;
 const FRAME_MAX_LIFT = 14;
 /** Slack either side of the outer plinths when sizing the pull-back. */
 const FRAME_MARGIN = 1.2;
+/** Reference distance for the checkpoint auto-yaw. Fixed, so the correction does
+ *  not blow up as the player closes on the gate. */
+const FRAME_YAW_REF_DIST = 20;
+/** Lateral offset beyond which the auto-yaw stops growing. */
+const FRAME_YAW_MAX_X = 8;
 /** Allowance for the answer board standing on top of each plinth. */
 const FRAME_PAD_HEADROOM = 1.8;
 
