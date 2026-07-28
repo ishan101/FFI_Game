@@ -37,6 +37,10 @@ import { AnswerPlatform } from './answerPlatform';
 import { CheckpointBarrier } from './barrier';
 import {
   CHECKPOINT_Z,
+  GANTRY_CLEAR,
+  GANTRY_H,
+  GANTRY_LEAD_Z,
+  GANTRY_W,
   LAUNCH_D,
   LAUNCH_RISE,
   LAUNCH_W,
@@ -56,6 +60,9 @@ export interface GateResources {
   verdict: { correct: THREE.Texture; wrong: THREE.Texture };
   /** Cached answer-board texture for a given answer string. */
   board(answer: string): THREE.Texture;
+  /** Full question + four lettered answers, for the approach gantry. Rebuilt on
+   *  every reshuffle, so it is a factory rather than a cache. */
+  approachSign(question: string, answers: readonly string[]): THREE.Texture;
   height(x: number, z: number): number;
   anisotropy: number;
 }
@@ -79,10 +86,15 @@ export class CheckpointGate {
   armed = false;
   cleared = false;
 
+  private readonly res: GateResources;
   private attempt = 0;
   private readonly lantern: THREE.MeshStandardMaterial;
   private readonly pennant: THREE.Object3D;
   private readonly plate: THREE.Texture;
+  /** Approach gantry panel material + its current texture, which is rebuilt
+   *  whenever the answers move so the sign never lies about the lane letters. */
+  private readonly gantryPanel: THREE.MeshBasicMaterial;
+  private gantryTex: THREE.Texture;
   private lanternTarget = 0.12;
   /** Slot the correct answer occupied on the previous attempt, or -1. */
   private lastCorrectSlot = -1;
@@ -90,6 +102,7 @@ export class CheckpointGate {
   constructor(index: number, question: QuizQuestion, res: GateResources) {
     this.index = index;
     this.question = question;
+    this.res = res;
 
     const az = answerZ(index);
     const lz = launchZ(index);
@@ -106,6 +119,31 @@ export class CheckpointGate {
     applyMaterial(cairn.group, cairn.lanternMaterial, this.lantern);
     this.pennant = cairn.pennant;
     this.group.add(cairn.group);
+
+    /* ---- the approach gantry ----
+     * Shuffled first, because the sign carries the answers in DISPLAY order and
+     * has to agree with the boards it is announcing. */
+    this.shuffle();
+    this.gantryTex = res.approachSign(question.question, this.displayAnswers());
+    const gz = markerZ + GANTRY_LEAD_Z;
+    const gantry = res.kit.makeGantry(GANTRY_W, GANTRY_H, GANTRY_CLEAR, this.gantryTex);
+    gantry.group.position.set(0, res.height(0, gz), gz);
+    this.gantryPanel = gantry.panel;
+    this.group.add(gantry.group);
+    // Legs are physical so the player cannot walk through the timber, and they
+    // stand 5.9 m either side of the route line — nowhere near narrow enough to
+    // pinch anybody, but far enough in to frame the walk.
+    for (const s of [-1, 1]) {
+      const lx = (s * (GANTRY_W + 2.2)) / 2;
+      const ly = res.height(lx, gz);
+      this.colliders.push({
+        min: new THREE.Vector3(lx - 0.15, ly - 2, gz - 0.15),
+        max: new THREE.Vector3(lx + 0.15, ly + GANTRY_CLEAR + GANTRY_H, gz + 0.15),
+        surface: 'wood',
+        tag: `cp${index}-gantry`,
+        enabled: true,
+      });
+    }
 
     /* ---- the rampart. Built first so it is behind everything in the group. ---- */
     this.barrier = new CheckpointBarrier(res.kit, index, 6100 + index * 211);
@@ -128,8 +166,7 @@ export class CheckpointGate {
       });
     }
 
-    /* ---- the four answer plinths ---- */
-    this.shuffle();
+    /* ---- the four answer plinths (order already fixed above) ---- */
     for (let slot = 0; slot < 4; slot++) {
       const x = laneX(slot);
       const top = res.height(x, az) + PAD_RISE;
@@ -186,19 +223,19 @@ export class CheckpointGate {
   /* ---------------------------------------------------------------- */
 
   /** Re-shuffle and repaint the boards. Called when a failed gate is re-armed. */
-  rearm(board: (answer: string) => THREE.Texture): void {
+  rearm(): void {
     this.attempt++;
-    this.repaint(board);
+    this.repaint();
   }
 
   /** Full reset for a fresh run: identical to a cold boot, so run 2 == run 1. */
-  reset(board: (answer: string) => THREE.Texture): void {
+  reset(): void {
     this.attempt = 0;
     this.lastCorrectSlot = -1;
-    this.repaint(board);
+    this.repaint();
   }
 
-  private repaint(board: (answer: string) => THREE.Texture): void {
+  private repaint(): void {
     this.shuffle();
     this.armed = false;
     this.cleared = false;
@@ -209,8 +246,17 @@ export class CheckpointGate {
     this.barrier.close();
     for (let slot = 0; slot < 4; slot++) {
       this.platforms[slot].reset();
-      this.platforms[slot].setAnswerTexture(board(this.question.answers[this.order[slot]]));
+      this.platforms[slot].setAnswerTexture(
+        this.res.board(this.question.answers[this.order[slot]]),
+      );
     }
+    // The gantry has to move its letters with the boards, or it teaches the
+    // player the wrong lane.
+    const tex = this.res.approachSign(this.question.question, this.displayAnswers());
+    this.gantryTex.dispose();
+    this.gantryTex = tex;
+    this.gantryPanel.map = tex;
+    this.gantryPanel.needsUpdate = true;
   }
 
   /** Apply the verdict: the chosen plinth reacts, the other three dim. */
@@ -266,6 +312,8 @@ export class CheckpointGate {
     for (const p of this.platforms) p.dispose();
     this.barrier.dispose();
     this.plate.dispose();
+    this.gantryTex.dispose();
+    this.gantryPanel.dispose();
     this.lantern.dispose();
     this.group.clear();
     this.group.removeFromParent();

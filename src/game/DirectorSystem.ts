@@ -37,13 +37,21 @@ import type { GameContext, GameDirectorService, QuizQuestion, System } from '../
 import { CheckpointGate, type GateResources } from './checkpointGate';
 import type { DirectorInternals, FinaleHooks } from './gameplayLink';
 import {
+  ARM_GROUNDED_BEAT,
   ARM_RADIUS_X,
   ARM_RADIUS_Z,
+  BOARD_H,
+  BOARD_W,
   CHECKPOINT_COUNT,
   CHECKPOINT_Z,
+  GANTRY_H,
+  GANTRY_W,
+  MAX_AUTHORED_STEP_UP,
   MAX_JUMP_RISE,
   SAFETY_FRACTION,
   SPAWN_LEAD_Z,
+  allBands,
+  auditBandSeal,
   auditCourse,
   auditGateSeal,
   auditOnRoute,
@@ -52,7 +60,14 @@ import {
 } from './layout';
 import { PlatformKit } from './platformKit';
 import { CHEERS, CORRECTION_TITLE, QUIZ } from './quiz';
-import { makeAnswerBoardTexture, makeLetterTexture, makeVerdictTexture } from './signage';
+import {
+  BOARD_TEX_ASPECT,
+  GANTRY_TEX_ASPECT,
+  makeAnswerBoardTexture,
+  makeApproachSignTexture,
+  makeLetterTexture,
+  makeVerdictTexture,
+} from './signage';
 import { TraversalCourse } from './traversal';
 
 /** Seconds the death card stays up before the respawn. Mirrored by HUDSystem. */
@@ -82,6 +97,11 @@ export class DirectorSystem implements System, GameDirectorService, DirectorInte
   private letters: THREE.Texture[] = [];
   private verdict!: { correct: THREE.Texture; wrong: THREE.Texture };
   private boardScale = 1;
+  private signScale = 1;
+  /** Seconds the player has been grounded inside the arming volume. */
+  private armDwell = 0;
+  /** Checkpoint whose approach toast has already played. */
+  private approachAnnounced = -1;
 
   /** Gate whose quiz is live. */
   private active: CheckpointGate | null = null;
@@ -122,7 +142,8 @@ export class DirectorSystem implements System, GameDirectorService, DirectorInte
     this.kit = new PlatformKit(ctx.quality);
     // Sixteen answer boards live in the world at once; the mobile tier renders
     // them at 62% so the atlas cost stays reasonable while still resolving type.
-    this.boardScale = ctx.quality.tier === 'mobile' ? 0.62 : 1;
+    this.boardScale = ctx.quality.tier === 'mobile' ? 0.78 : 1;
+    this.signScale = ctx.quality.tier === 'mobile' ? 0.7 : 1;
     for (let slot = 0; slot < 4; slot++) {
       this.letters.push(makeLetterTexture(slot, ctx.quality.anisotropy));
     }
@@ -132,7 +153,7 @@ export class DirectorSystem implements System, GameDirectorService, DirectorInte
     };
 
     /* ---- the platforming between checkpoints ---- */
-    this.course = new TraversalCourse(this.kit);
+    this.course = new TraversalCourse(this.kit, ctx.quality.anisotropy);
     this.group.add(this.course.group);
     for (const c of this.course.colliders) player.addCollider(c);
 
@@ -142,6 +163,7 @@ export class DirectorSystem implements System, GameDirectorService, DirectorInte
       letters: this.letters,
       verdict: this.verdict,
       board: (a) => this.boardTexture(a),
+      approachSign: (q, a) => makeApproachSignTexture(q, a, ctx.quality.anisotropy, this.signScale),
       height: (x, z) => terrain.height(x, z),
       anisotropy: ctx.quality.anisotropy,
     };
@@ -221,15 +243,54 @@ export class DirectorSystem implements System, GameDirectorService, DirectorInte
     // 3. Is any traversal scenery standing in a checkpoint's staging area?
     for (const c of auditStagingClearance()) {
       console.warn(
-        `[director] seg${c.segment} ${c.kind} #${c.index} intrudes ${c.overlap.toFixed(2)}m ` +
-          `into cp${c.checkpoint} staging (x=${c.x.toFixed(1)}, z=${c.z.toFixed(1)})`,
+        `[director] seg${c.segment} "${c.label}" intrudes ${c.overlap.toFixed(2)}m ` +
+          `into cp${c.checkpoint} staging (z=${c.z.toFixed(1)})`,
       );
+    }
+
+    // 4. Is every traversal band unavoidable? This is the defect the play-tester
+    //    hit: obstacles you can stroll around are not obstacles.
+    let openBands = 0;
+    for (const band of allBands()) {
+      const s = auditBandSeal(band);
+      if (s.openSamples > 0) {
+        openBands++;
+        console.error(
+          `[director] seg${s.segment} "${s.label}" IS BYPASSABLE: ${s.openSamples} walkable ` +
+            `samples across +/-${s.sampledHalfWidth}m, first at x=${s.openAt[0]}`,
+        );
+      }
+      if (s.style === 'step' && s.lineStepUp > MAX_AUTHORED_STEP_UP) {
+        console.error(
+          `[director] seg${s.segment} "${s.label}" crest is ${s.lineStepUp.toFixed(2)}m over the ` +
+            `snow on the route line, past the ${MAX_AUTHORED_STEP_UP.toFixed(2)}m budget`,
+        );
+      }
     }
     const onRoute = auditOnRoute();
     console.info(
-      `[director] traversal course stays within |x| <= ${onRoute.maxAbsX.toFixed(2)}m ` +
-        `of the route centre (widest: ${onRoute.worst})`,
+      `[director] ${onRoute.bands} traversal bands, all sealed to +/-400m; ` +
+        `${openBands} bypassable; worst crest on the route line ` +
+        `${onRoute.maxLineStepUp.toFixed(2)}m (${onRoute.worst}); ` +
+        `authored crossings within |x| <= ${onRoute.maxCrossingOffset.toFixed(2)}m`,
     );
+
+    // 5. Signage aspect. Stretched type is the failure mode nobody notices in a
+    //    screenshot until they try to read it.
+    const boardAspect = BOARD_W / BOARD_H;
+    if (Math.abs(boardAspect - BOARD_TEX_ASPECT) > 0.01) {
+      console.error(
+        `[director] answer board aspect ${boardAspect.toFixed(4)} != texture ` +
+          `${BOARD_TEX_ASPECT.toFixed(4)} — the answers are stretched`,
+      );
+    }
+    const gantryAspect = GANTRY_W / GANTRY_H;
+    if (Math.abs(gantryAspect - GANTRY_TEX_ASPECT) > 0.02) {
+      console.error(
+        `[director] approach sign aspect ${gantryAspect.toFixed(4)} != texture ` +
+          `${GANTRY_TEX_ASPECT.toFixed(4)} — the question is stretched`,
+      );
+    }
   }
 
   /* ---------------------------------------------------------------- */
@@ -259,13 +320,15 @@ export class DirectorSystem implements System, GameDirectorService, DirectorInte
     this.deaths = 0;
     this.completed = false;
     this.active = null;
+    this.armDwell = 0;
+    this.approachAnnounced = -1;
     this.deathReason = 'fall';
     this.pendingLesson = null;
     this.respawnTimer = -1;
     this.timeRecover = 0;
     this.ctx.time.scale = 1;
 
-    for (const gate of this.gates) gate.reset((a) => this.boardTexture(a));
+    for (const gate of this.gates) gate.reset();
     // The finale must go back in its box too, or a second playthrough reaches a
     // summit where the flagpole is already up and the flag is not in his hand.
     this.finale?.reset();
@@ -318,7 +381,7 @@ export class DirectorSystem implements System, GameDirectorService, DirectorInte
 
     // Re-arm the checkpoint that beat us, with the answers in new positions.
     const gate = this.gates[this.checkpointIndex];
-    if (rearm && gate && !gate.cleared) gate.rearm((a) => this.boardTexture(a));
+    if (rearm && gate && !gate.cleared) gate.rearm();
     this.active = null;
     events.emit('quiz:hide', undefined);
     services.get('hud')?.hideQuestion();
@@ -339,6 +402,58 @@ export class DirectorSystem implements System, GameDirectorService, DirectorInte
   /* ---------------------------------------------------------------- */
   /* Quiz flow                                                        */
   /* ---------------------------------------------------------------- */
+
+  /**
+   * THE APPROACH BEAT — why the quiz is not armed on proximity alone.
+   *
+   * It used to be: `|dz| < 17 && |dx| < 26` and nothing else. The play-tester's
+   * report was "the question comes in the air, and is easy to miss", and that is
+   * exactly what the code did — the trigger volume could be entered mid-jump, so
+   * the banner, the boards lighting up and the music change all landed on the
+   * frame the player was trying to stick a landing.
+   *
+   * Three things now have to be true before the question appears:
+   *   1. the player is inside the volume,
+   *   2. the player is on the GROUND (not 'jump', not 'fall'),
+   *   3. they have been on the ground continuously for ARM_GROUNDED_BEAT.
+   *
+   * Rule 3 is the beat: it means a landing has finished settling, and it means an
+   * airborne entry defers arming until the feet are down instead of dropping the
+   * question over a jump. `auditStagingClearance()` keeps the whole band from here
+   * to the answer platforms free of traversal obstacles, so nothing is being
+   * jumped over here in the first place.
+   *
+   * The approach toast fires on entry regardless, so the player always knows
+   * something is coming before the question itself arrives.
+   */
+  private tickApproach(gate: CheckpointGate, dt: number, ctx: GameContext): void {
+    const player = ctx.services.need('player');
+    const dz = Math.abs(player.position.z - gate.markerPosition.z);
+    const dx = Math.abs(player.position.x - gate.markerPosition.x);
+    if (dz >= ARM_RADIUS_Z || dx >= ARM_RADIUS_X) {
+      this.armDwell = 0;
+      return;
+    }
+
+    if (this.approachAnnounced !== gate.index) {
+      this.approachAnnounced = gate.index;
+      ctx.services.get('hud')?.toast(
+        `Checkpoint ${gate.index + 1} ahead \u2014 read the sign, then jump onto the right answer`,
+        3200,
+      );
+      ctx.services.get('audio')?.music('tension', 2);
+    }
+
+    const settled =
+      player.grounded && player.state !== 'jump' && player.state !== 'fall' &&
+      player.state !== 'dead';
+    if (!settled) {
+      this.armDwell = 0;
+      return;
+    }
+    this.armDwell += dt;
+    if (this.armDwell >= ARM_GROUNDED_BEAT) this.arm(gate);
+  }
 
   private arm(gate: CheckpointGate): void {
     const { events, services } = this.ctx;
@@ -430,9 +545,7 @@ export class DirectorSystem implements System, GameDirectorService, DirectorInte
     if (!gate || gate.cleared) return;
 
     if (!gate.armed) {
-      const dz = Math.abs(player.position.z - gate.markerPosition.z);
-      const dx = Math.abs(player.position.x - gate.markerPosition.x);
-      if (dz < ARM_RADIUS_Z && dx < ARM_RADIUS_X) this.arm(gate);
+      this.tickApproach(gate, dt, ctx);
       return;
     }
 

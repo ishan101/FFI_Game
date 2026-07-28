@@ -1,88 +1,215 @@
 /**
  * TRAVERSAL COURSE
  * ================
- * The platforming between checkpoints: the moraine boulders, the ice causeway,
- * the timber staircase, the broken rope bridge, the wind pillars and the drift
- * ridges. Positions and jump distances are authored in layout.ts (and audited
- * against the real heightfield); this module turns that spec into meshes and
- * colliders.
+ * The platforming between checkpoints: moraine steps, drift ridges, the
+ * expedition stair, the broken bridge, the wind steps and two gates. Positions
+ * come from layout.ts (and are audited against the real heightfield); this module
+ * turns that spec into meshes and colliders.
  *
- * Two design rules run through all of it:
+ * THE RULE THAT USED TO BE MISSING
+ * --------------------------------
+ * Every obstacle here is UNAVOIDABLE. The course used to be free-standing
+ * stepping platforms a few metres wide, swayed off to one side of a 68 m corridor;
+ * the play-tester walked past every one of them on open snow and said so: "I am
+ * able to cross by bypassing hurdles." Each obstacle is now a band right across
+ * the gully, sealed out to the playable bounds exactly like the checkpoint
+ * rampart, whose only crossing is a jump — onto the crest of a step band, or onto
+ * a plug platform in a gate band's opening. See the long note in layout.ts.
  *
- *  - Nothing here can kill. Every platform stands on the walkable gully floor,
- *    so a missed jump costs a metre of height and a re-try, never a life. The
- *    only lethal thing in the level is a wrong answer (and walking off the
- *    mountain, which PlayerSystem handles).
+ * AND THE TWO RULES THAT WERE ALREADY HERE
+ * ----------------------------------------
+ *  - Nothing here can kill or soft-lock. Every crest and plug stands on the
+ *    walkable gully floor, so a missed jump costs a metre of height and a retry.
+ *    The crest also always stands above the ground BEHIND it, so a player who has
+ *    crossed can always hop back.
  *  - Every jump is sized for a *walking* player, because the touch controls have
  *    no sprint button. See the audit table in layout.ts.
+ *
+ * DIRECTION — every band presents the same face to the player: chevrons and a
+ * cornice on the approach side, a glowing landing mat on the crest at the route
+ * centre, route wands leading into it and a signpost with an arrow at the head of
+ * each cluster. The far side is bare. Looking at bare ice means facing downhill.
  */
 
 import * as THREE from 'three';
-import type { BoxCollider } from '../core/types';
-import { buildCourse, type CourseSegment, type PlatformSpec } from './layout';
+import type { BoxCollider, SurfaceKind } from '../core/types';
+import { terrainHeight } from '../world/terrain/heightfield';
+import {
+  type BandSpec,
+  type CourseSegment,
+  type PlatformSpec,
+  bandBoxes,
+  bandCrestAt,
+  buildCourse,
+} from './layout';
 import type { PlatformKit } from './platformKit';
+import { makeWaySignTexture } from './signage';
 
-/** How far a platform's collider extends below its top face. Deep enough that
- *  it is solid from the side even where the ground falls away around it. */
-const COLLIDER_DEPTH = 2.6;
+/** How far a plug platform's collider extends below its top face. Deep enough
+ *  that it seals its opening from the side even where the ground falls away. */
+const PLUG_COLLIDER_DEPTH = 2.8;
+/** Route distance before a band at which its wands and signpost stand. */
+const WAND_LEAD = 4.6;
+const SIGN_LEAD = 6.4;
+/** A signpost is only planted at the head of a cluster: three staircase steps
+ *  3.8 m apart do not need three signs. */
+const CLUSTER_GAP = 9;
+
+function surfaceOf(kind: BandSpec['kind']): SurfaceKind {
+  switch (kind) {
+    case 'timber':
+      return 'wood';
+    case 'ice':
+      return 'ice';
+    case 'stone':
+      return 'rock';
+    default:
+      return 'snow';
+  }
+}
 
 export class TraversalCourse {
   readonly group = new THREE.Group();
   readonly colliders: BoxCollider[] = [];
   readonly segments: CourseSegment[];
-  /** Geometry created here rather than by the kit; the kit owns the rest. */
-  private ownGeo: THREE.BufferGeometry[] = [];
 
-  constructor(kit: PlatformKit) {
+  private ownGeo: THREE.BufferGeometry[] = [];
+  private ownTex: THREE.Texture[] = [];
+  private wandGeo?: THREE.BufferGeometry;
+  private flashGeo?: THREE.BufferGeometry;
+
+  constructor(kit: PlatformKit, anisotropy = 4) {
     this.group.name = 'traversal';
     this.segments = buildCourse();
 
-    let seed = 5100;
+    const stepSign = makeWaySignTexture('JUMP UP', anisotropy);
+    const gateSign = makeWaySignTexture('LAND ON A LEDGE', anisotropy);
+    this.ownTex.push(stepSign, gateSign);
+
     for (const seg of this.segments) {
-      for (const p of seg.platforms) {
-        seed += 13;
-        const mesh = this.build(kit, p, seed);
-        mesh.position.set(p.x, p.top, p.z);
-        this.group.add(mesh);
+      let prevZ = Infinity;
+      for (const band of seg.bands) {
+        const boxes = bandBoxes(band);
+        const t = band.d / 2;
+        const surface = surfaceOf(band.kind);
 
-        const surface =
-          p.kind === 'timber' ? 'wood' : p.kind === 'ice' ? 'ice' : p.kind === 'stone' ? 'rock' : 'snow';
-        this.colliders.push({
-          min: new THREE.Vector3(p.x - p.w / 2, p.top - Math.max(COLLIDER_DEPTH, p.rise + 1.2), p.z - p.d / 2),
-          max: new THREE.Vector3(p.x + p.w / 2, p.top, p.z + p.d / 2),
-          surface,
-          tag: `seg${seg.index}-${p.kind}`,
-          enabled: true,
-        });
-      }
+        /* ---- colliders: every box, buried seals included ---- */
+        for (const b of boxes) {
+          this.colliders.push({
+            min: new THREE.Vector3(b.x0, b.bottom, band.z - t),
+            max: new THREE.Vector3(b.x1, b.top, band.z + t),
+            surface,
+            tag: `seg${seg.index}-${band.label}`,
+            enabled: true,
+          });
+        }
 
-      // A pair of route wands at the head of each segment: the eye needs to know
-      // where the authored line goes before the platforms resolve at distance.
-      const first = seg.platforms[0];
-      if (first) {
-        this.group.add(this.wand(kit, first.x - 3.2, first.z + 5.5, first.top - first.rise));
-        this.group.add(this.wand(kit, first.x + 3.2, first.z + 5.5, first.top - first.rise));
+        /* ---- the wall itself, one mesh set for the whole band ---- */
+        const visible = boxes.filter((b) => b.visible);
+        const wall =
+          band.style === 'gate'
+            ? kit.makeGateWall(visible, band.d, band.kind, band.seed)
+            : kit.makeBandWall(visible, band.d, band.kind, band.seed);
+        wall.position.z = band.z;
+        this.group.add(wall);
+
+        /* ---- the authored crossing points ---- */
+        if (band.style === 'step') {
+          // Landing mat on the crest, on the route centre line: this is where the
+          // player is meant to cross, and it has to be visible from 30 m back.
+          const crest = bandCrestAt(band, 0, boxes);
+          if (Number.isFinite(crest)) {
+            const mat = kit.makeLandingMat(4.4, band.d * 1.5);
+            mat.position.set(0, crest + 0.04, band.z);
+            this.group.add(mat);
+          }
+          this.crossingWands(kit, 0, band.z + WAND_LEAD);
+        } else {
+          for (let i = 0; i < band.plugs.length; i++) {
+            this.buildPlug(kit, band, band.plugs[i], seg.index, surface);
+            this.buildLaunch(kit, band, band.launches[i], seg.index);
+            this.crossingWands(kit, band.plugs[i].x, band.launches[i].z + WAND_LEAD);
+          }
+        }
+
+        /* ---- signpost at the head of each cluster ---- */
+        if (prevZ - band.z > CLUSTER_GAP) {
+          const signZ = band.z + SIGN_LEAD + (band.style === 'gate' ? 4 : 0);
+          const sign = kit.makeWaySign(band.style === 'gate' ? gateSign : stepSign);
+          sign.position.set(-3.9, terrainHeight(-3.9, signZ), signZ);
+          this.group.add(sign);
+        }
+        prevZ = band.z;
       }
     }
   }
 
-  private build(kit: PlatformKit, p: PlatformSpec, seed: number): THREE.Group {
+  /** Plug platform: the landable surface that fills one opening of a gate band. */
+  private buildPlug(
+    kit: PlatformKit,
+    band: BandSpec,
+    p: PlatformSpec,
+    segment: number,
+    surface: SurfaceKind,
+  ): void {
+    const mesh = this.platformMesh(kit, p, band.seed + Math.round(p.x * 7) + 31);
+    mesh.position.set(p.x, p.top, p.z);
+    this.group.add(mesh);
+
+    const mat = kit.makeLandingMat(p.w * 1.05, p.d * 1.6);
+    mat.position.set(p.x, p.top + 0.04, p.z);
+    this.group.add(mat);
+
+    this.colliders.push({
+      min: new THREE.Vector3(
+        p.x - p.w / 2,
+        p.top - Math.max(PLUG_COLLIDER_DEPTH, p.rise + 1.4),
+        p.z - p.d / 2,
+      ),
+      max: new THREE.Vector3(p.x + p.w / 2, p.top, p.z + p.d / 2),
+      surface,
+      tag: `seg${segment}-${band.label}-plug`,
+      enabled: true,
+    });
+  }
+
+  /** Approach stone in front of a plug — the thing you run onto and leap from. */
+  private buildLaunch(kit: PlatformKit, band: BandSpec, p: PlatformSpec, segment: number): void {
+    const stone = kit.makeSteppingStone(p.w, p.d, p.rise, band.seed + Math.round(p.x * 11) + 71);
+    stone.position.set(p.x, p.top, p.z);
+    this.group.add(stone);
+    this.colliders.push({
+      min: new THREE.Vector3(p.x - p.w / 2, p.top - 2.4, p.z - p.d / 2),
+      max: new THREE.Vector3(p.x + p.w / 2, p.top, p.z + p.d / 2),
+      surface: 'rock',
+      tag: `seg${segment}-${band.label}-stone`,
+      enabled: true,
+    });
+  }
+
+  private platformMesh(kit: PlatformKit, p: PlatformSpec, seed: number): THREE.Group {
     switch (p.kind) {
       case 'stone':
         return kit.makeSteppingStone(p.w, p.d, p.rise, seed);
-      case 'ice':
-        return kit.makeIceBlock(p.w, p.d, p.rise, seed);
       case 'timber':
         return kit.makeTimberDeck(p.w, p.d, p.rise, seed, p.rails === true);
       case 'pillar':
-        return kit.makeSnowPillar(p.w, p.d, p.rise, seed);
       case 'ridge':
-        return kit.makeDriftRidge(p.w, p.d, p.rise, seed);
+        return kit.makeSnowPillar(p.w, p.d, p.rise, seed);
+      case 'ice':
+        return kit.makeIceBlock(p.w, p.d, p.rise, seed);
     }
   }
 
-  /** Bamboo route wand with a tricolour flash — the classic glacier marker. */
-  private wand(kit: PlatformKit, x: number, z: number, groundY: number): THREE.Group {
+  /** A pair of bamboo route wands flanking a crossing point — the classic
+   *  glacier marker, and the cheapest way to say "the route goes through here". */
+  private crossingWands(kit: PlatformKit, x: number, z: number): void {
+    for (const dx of [-2.7, 2.7]) {
+      this.group.add(this.wand(kit, x + dx, z));
+    }
+  }
+
+  private wand(kit: PlatformKit, x: number, z: number): THREE.Group {
     const g = new THREE.Group();
     if (!this.wandGeo) {
       this.wandGeo = new THREE.CylinderGeometry(0.035, 0.045, 2.3, 5);
@@ -96,16 +223,15 @@ export class TraversalCourse {
     const flash = new THREE.Mesh(this.flashGeo!, kit.cloth);
     flash.position.set(0.18, 2.05, 0);
     g.add(flash);
-    g.position.set(x, groundY, z);
+    g.position.set(x, terrainHeight(x, z), z);
     return g;
   }
 
-  private wandGeo?: THREE.BufferGeometry;
-  private flashGeo?: THREE.BufferGeometry;
-
   dispose(): void {
     for (const g of this.ownGeo) g.dispose();
+    for (const t of this.ownTex) t.dispose();
     this.ownGeo.length = 0;
+    this.ownTex.length = 0;
     this.group.clear();
     this.group.removeFromParent();
   }

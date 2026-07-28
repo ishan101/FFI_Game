@@ -26,7 +26,18 @@ import * as THREE from 'three';
 import { mulberry32 } from '../core/noise';
 import type { QualitySettings } from '../core/types';
 import { makeRockTextures, makeWoodTexture } from '../materials/proceduralTextures';
-import { BOARD_GAIN, makePennantTexture } from './signage';
+import type { PlatformKind } from './layout';
+import { BOARD_GAIN, makeChevronTexture, makePennantTexture } from './signage';
+
+/** One block of a traversal band wall, in world x/y with z local to the band. */
+export interface WallBlock {
+  x0: number;
+  x1: number;
+  /** World y of the crest — must equal the collider's top exactly. */
+  top: number;
+  /** World y of the deepest point the body needs to reach. */
+  bottom: number;
+}
 
 /* ------------------------------------------------------------------ */
 /* Geometry helpers                                                    */
@@ -72,6 +83,94 @@ export function crustBox(
   return g;
 }
 
+/**
+ * Many axis-aligned boxes as ONE geometry.
+ *
+ * A traversal band is ~30 collider blocks wide (the crest has to track the snow
+ * under it or the wall gets buried on the gully walls and leaves a walkable ramp
+ * over the top — see layout.ts). Thirty meshes per band times twenty-one bands is
+ * 630 draw calls, which is not shippable on the mobile tier, so the blocks are
+ * welded into a single buffer here. UVs are in metres so the rock/ice texture
+ * tiles at world scale across the whole wall instead of stretching per block.
+ */
+function boxSoup(
+  boxes: ReadonlyArray<{ x0: number; x1: number; y0: number; y1: number; z0: number; z1: number }>,
+  uvScale = 2,
+): THREE.BufferGeometry {
+  const pos: number[] = [];
+  const nor: number[] = [];
+  const uv: number[] = [];
+
+  const quad = (
+    ax: number, ay: number, az: number,
+    bx: number, by: number, bz: number,
+    cx: number, cy: number, cz: number,
+    dx: number, dy: number, dz: number,
+    nx: number, ny: number, nz: number,
+    uw: number, uh: number,
+  ): void => {
+    pos.push(ax, ay, az, bx, by, bz, cx, cy, cz, ax, ay, az, cx, cy, cz, dx, dy, dz);
+    for (let i = 0; i < 6; i++) nor.push(nx, ny, nz);
+    const u = uw / uvScale;
+    const v = uh / uvScale;
+    uv.push(0, 0, u, 0, u, v, 0, 0, u, v, 0, v);
+  };
+
+  for (const b of boxes) {
+    const w = b.x1 - b.x0;
+    const h = b.y1 - b.y0;
+    const d = b.z1 - b.z0;
+    if (!(w > 1e-5) || !(h > 1e-5) || !(d > 1e-5)) continue;
+    if (!Number.isFinite(w + h + d + b.x0 + b.y0 + b.z0)) continue;
+    // +Z (the approach face) and -Z
+    quad(b.x0, b.y0, b.z1, b.x1, b.y0, b.z1, b.x1, b.y1, b.z1, b.x0, b.y1, b.z1, 0, 0, 1, w, h);
+    quad(b.x1, b.y0, b.z0, b.x0, b.y0, b.z0, b.x0, b.y1, b.z0, b.x1, b.y1, b.z0, 0, 0, -1, w, h);
+    // +Y (the crest) and -Y
+    quad(b.x0, b.y1, b.z1, b.x1, b.y1, b.z1, b.x1, b.y1, b.z0, b.x0, b.y1, b.z0, 0, 1, 0, w, d);
+    quad(b.x0, b.y0, b.z0, b.x1, b.y0, b.z0, b.x1, b.y0, b.z1, b.x0, b.y0, b.z1, 0, -1, 0, w, d);
+    // +X and -X
+    quad(b.x1, b.y0, b.z1, b.x1, b.y0, b.z0, b.x1, b.y1, b.z0, b.x1, b.y1, b.z1, 1, 0, 0, d, h);
+    quad(b.x0, b.y0, b.z0, b.x0, b.y0, b.z1, b.x0, b.y1, b.z1, b.x0, b.y1, b.z0, -1, 0, 0, d, h);
+  }
+
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
+  g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+  // Explicit, because an empty soup would otherwise produce a NaN bounding
+  // sphere and three.js complains once per frame for the rest of the run.
+  g.computeBoundingSphere();
+  if (!g.boundingSphere || !Number.isFinite(g.boundingSphere.radius)) {
+    g.boundingSphere = new THREE.Sphere(new THREE.Vector3(), 1);
+  }
+  return g;
+}
+
+/** How far either side of the route line an obstacle carries its chevrons. */
+const CHEVRON_HALF_X = 8.5;
+
+/**
+ * The chevron plates on the approach face of a band, clipped to the middle of the
+ * corridor. `drop` lowers the course below the crest (the tall gate walls carry
+ * theirs at head height, not 4.4 m up where nobody can read them).
+ */
+function markedFaces(
+  blocks: ReadonlyArray<WallBlock>,
+  t: number,
+  drop: number,
+  height: number,
+): Array<{ x0: number; x1: number; y0: number; y1: number; z0: number; z1: number }> {
+  const out: Array<{ x0: number; x1: number; y0: number; y1: number; z0: number; z1: number }> = [];
+  for (const b of blocks) {
+    const x0 = Math.max(b.x0 + 0.02, -CHEVRON_HALF_X);
+    const x1 = Math.min(b.x1 - 0.02, CHEVRON_HALF_X);
+    if (x1 - x0 <= 0.05) continue;
+    const h = Math.min(height, Math.max(0.3, b.top - b.bottom - drop));
+    out.push({ x0, x1, y0: b.top - drop - h, y1: b.top - drop, z0: t, z1: t + 0.05 });
+  }
+  return out;
+}
+
 /** Tapered square prism, top face at y=0. Inscribed in a w x d box. */
 export function taperedPrism(
   w: number,
@@ -114,6 +213,8 @@ export class PlatformKit {
   readonly rope: THREE.MeshStandardMaterial;
   readonly metal: THREE.MeshStandardMaterial;
   readonly cloth: THREE.MeshStandardMaterial;
+  /** Saffron chevron course painted on the approach face of every obstacle. */
+  readonly chevron: THREE.MeshStandardMaterial;
 
   private pennant: THREE.Texture;
   private glowTex: THREE.Texture;
@@ -186,9 +287,21 @@ export class PlatformKit {
       alphaTest: 0.4,
     });
 
+    const chevronTex = makeChevronTexture(aniso);
+    this.chevron = new THREE.MeshStandardMaterial({
+      map: chevronTex,
+      roughness: 0.6,
+      metalness: 0,
+      // A touch of self-illumination so the direction cue survives a shadowed
+      // face and a white sky, without reading as a glowing decal.
+      emissive: 0x2a1400,
+      emissiveIntensity: 0.7,
+    });
+
     this.glowTex = makeRadialGlowTexture();
-    this.track(this.pennant, this.glowTex);
-    this.track(this.stone, this.ice, this.snow, this.timber, this.rope, this.metal, this.cloth);
+    this.track(this.pennant, this.glowTex, chevronTex);
+    this.track(this.stone, this.ice, this.snow, this.timber, this.rope, this.metal, this.cloth,
+      this.chevron);
   }
 
   private track(...items: Array<{ dispose(): void }>): void {
@@ -343,7 +456,7 @@ export class PlatformKit {
       depthWrite: false,
       side: THREE.FrontSide,
     });
-    const badgeSize = panelH * 0.66;
+    const badgeSize = panelH * 0.5;
     const badge = new THREE.Mesh(this.geo(new THREE.PlaneGeometry(badgeSize, badgeSize)), badgeMat);
     badge.position.set(-panelW / 2 + badgeSize * 0.62, 0.02, 0.03);
     badge.renderOrder = 3;
@@ -490,30 +603,261 @@ export class PlatformKit {
     return g;
   }
 
+  /* ---------------------------------------------------------------- */
+  /* Traversal band walls                                              */
+  /* ---------------------------------------------------------------- */
+
+  private bodyMaterial(kind: PlatformKind): THREE.MeshStandardMaterial {
+    switch (kind) {
+      case 'stone':
+        return this.stone;
+      case 'ice':
+        return this.ice;
+      case 'timber':
+        return this.timber;
+      default:
+        return this.snow;
+    }
+  }
+
   /**
-   * A wind drift / ice ridge across the gully. Long, low and hoppable: it exists
-   * to interrupt a walk-through with a jump, so its top is a genuine landing
-   * surface rather than a wall.
+   * A STEP band: a low wall right across the gully whose crest is the landing
+   * surface. Built from the exact collider blocks, so the visible crest and the
+   * surface the capsule stands on are the same number by construction.
+   *
+   * DIRECTIONAL READ — this is the fix for "hurdles are still facing reverse".
+   * The play-tester saw featureless grey slabs with no front and no back, set
+   * diagonally off to one side, and could not tell which way the route went or
+   * which face to jump from. Every band now carries, on its APPROACH (+Z) face
+   * only:
+   *   - a saffron chevron course pointing UP and along the route,
+   *   - a snow cornice that overhangs the approach and not the far side,
+   *   - a landing mat glowing on the crest at the route centre.
+   * The far (-Z) face is bare. If the player is looking at bare ice with no
+   * chevrons, they are facing back down the mountain.
    */
-  makeDriftRidge(w: number, d: number, rise: number, seed: number): THREE.Group {
+  makeBandWall(
+    blocks: ReadonlyArray<WallBlock>,
+    depth: number,
+    kind: PlatformKind,
+    seed: number,
+  ): THREE.Group {
     const g = new THREE.Group();
-    const bodyH = rise + 2.6;
-    const body = new THREE.Mesh(this.geo(crustBox(w, bodyH, d, seed, 0.3, 10)), this.snow);
-    body.position.y = -0.06;
+    if (blocks.length === 0) return g;
+    const rand = mulberry32(seed);
+    const t = depth / 2;
+    const capH = 0.22;
+
+    const bodies: Array<{ x0: number; x1: number; y0: number; y1: number; z0: number; z1: number }> = [];
+    const caps: typeof bodies = [];
+    for (const b of blocks) {
+      if (!Number.isFinite(b.top) || !Number.isFinite(b.bottom) || b.top <= b.bottom) continue;
+      bodies.push({ x0: b.x0, x1: b.x1, y0: b.bottom, y1: b.top - capH, z0: -t, z1: t });
+      // Cornice: overhangs the APPROACH side only, so the silhouette says which
+      // way is forward even from a distance. Top face exactly on the crest.
+      const over = 0.16 + rand() * 0.12;
+      caps.push({
+        x0: b.x0 - 0.04,
+        x1: b.x1 + 0.04,
+        y0: b.top - capH,
+        y1: b.top,
+        z0: -t - 0.04,
+        z1: t + over,
+      });
+    }
+
+    const body = new THREE.Mesh(this.geo(boxSoup(bodies, 2.4)), this.bodyMaterial(kind));
     body.castShadow = body.receiveShadow = true;
     g.add(body);
-    // Exposed ice teeth along the crest, so it reads as wind-packed sastrugi.
-    const rand = mulberry32(seed + 3);
-    const tooth = this.geo(new THREE.BoxGeometry(0.5, 0.34, d * 0.6));
-    for (let i = 0; i < 9; i++) {
-      const t = new THREE.Mesh(tooth, this.ice);
-      t.position.set((i / 8 - 0.5) * (w - 1.2) + (rand() - 0.5) * 0.6, -0.2, (rand() - 0.5) * 0.2);
-      t.rotation.y = (rand() - 0.5) * 0.5;
-      t.scale.y = 0.6 + rand() * 0.9;
-      t.castShadow = true;
-      g.add(t);
-    }
+
+    const cap = new THREE.Mesh(this.geo(boxSoup(caps, 1.6)), this.snow);
+    cap.castShadow = cap.receiveShadow = true;
+    g.add(cap);
+
+    // Chevron course on the approach face, hugging the crest — but ONLY across
+    // the middle of the corridor. Painting all 80 m of wall turned the whole
+    // mountainside into orange zigzags at distance and said nothing about where
+    // to cross; a marked strip on the route line says "cross HERE".
+    const chevrons = new THREE.Mesh(
+      this.geo(boxSoup(markedFaces(blocks, t, capH, 1.15), 1.6)),
+      this.chevron,
+    );
+    chevrons.receiveShadow = true;
+    g.add(chevrons);
+
     return g;
+  }
+
+  /**
+   * The GATE band wall: same construction, but tall and crowned with séracs so it
+   * reads as "not a ledge". See makeIceWallSection for why the spikes deliberately
+   * poke above the collider.
+   */
+  makeGateWall(
+    blocks: ReadonlyArray<WallBlock>,
+    depth: number,
+    kind: PlatformKind,
+    seed: number,
+  ): THREE.Group {
+    const g = new THREE.Group();
+    if (blocks.length === 0) return g;
+    const rand = mulberry32(seed);
+    const t = depth / 2;
+    const capH = 0.3;
+
+    const bodies: Array<{ x0: number; x1: number; y0: number; y1: number; z0: number; z1: number }> = [];
+    const caps: typeof bodies = [];
+    for (const b of blocks) {
+      if (!Number.isFinite(b.top) || !Number.isFinite(b.bottom) || b.top <= b.bottom) continue;
+      bodies.push({ x0: b.x0, x1: b.x1, y0: b.bottom, y1: b.top - capH, z0: -t, z1: t });
+      caps.push({
+        x0: b.x0 - 0.07,
+        x1: b.x1 + 0.07,
+        y0: b.top - capH,
+        y1: b.top,
+        z0: -t - 0.1,
+        z1: t + 0.14,
+      });
+    }
+    const body = new THREE.Mesh(this.geo(boxSoup(bodies, 2.4)), this.bodyMaterial(kind));
+    body.castShadow = body.receiveShadow = true;
+    g.add(body);
+    const cap = new THREE.Mesh(this.geo(boxSoup(caps, 1.6)), this.snow);
+    cap.castShadow = cap.receiveShadow = true;
+    g.add(cap);
+
+    // Warning course on the approach face: chevrons here too, but low down at the
+    // height the player can actually reach, and only either side of the openings.
+    g.add(new THREE.Mesh(
+      this.geo(boxSoup(markedFaces(blocks, t, capH + 1.6, 1.0), 1.6)),
+      this.chevron,
+    ));
+
+    if (!this.lowTier) {
+      const cone = this.geo(new THREE.ConeGeometry(0.42, 1.4, 4));
+      for (const b of blocks) {
+        const w = b.x1 - b.x0;
+        const n = Math.max(1, Math.min(4, Math.round(w / 2.4)));
+        for (let i = 0; i < n; i++) {
+          const m = new THREE.Mesh(cone, this.ice);
+          m.position.set(
+            b.x0 + ((i + 0.5) * w) / n + (rand() - 0.5) * 0.4,
+            b.top + 0.34 + rand() * 0.3,
+            (rand() - 0.5) * depth * 0.4,
+          );
+          m.rotation.y = rand() * 1.6;
+          m.scale.set(0.8 + rand() * 0.4, 0.7 + rand() * 0.8, 0.8 + rand() * 0.4);
+          m.castShadow = true;
+          g.add(m);
+        }
+      }
+    }
+
+    return g;
+  }
+
+  /** Additive landing mat lying on a crest: the same "you can land here" cue the
+   *  answer plinths use, so the affordance is learned once. */
+  makeLandingMat(w: number, d: number): THREE.Mesh {
+    const mat = new THREE.MeshBasicMaterial({
+      map: this.glowTex,
+      color: 0xffc070,
+      transparent: true,
+      opacity: 0.42,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    this.track(mat);
+    const mesh = new THREE.Mesh(this.geo(new THREE.PlaneGeometry(w, d)), mat);
+    mesh.rotation.x = -Math.PI / 2;
+    mesh.renderOrder = 2;
+    return mesh;
+  }
+
+  /**
+   * A route sign on a post, facing the approaching player: an arrow and a word.
+   * The level had nothing at all telling the player which way to go, which is the
+   * other half of "the hurdles face the wrong way" — there was no front.
+   */
+  makeWaySign(tex: THREE.Texture, w = 1.5, h = 0.75, postH = 1.9): THREE.Group {
+    const g = new THREE.Group();
+    const post = new THREE.Mesh(this.geo(new THREE.BoxGeometry(0.1, postH, 0.1)), this.timber);
+    post.position.y = postH / 2;
+    post.castShadow = true;
+    g.add(post);
+    const mat = new THREE.MeshBasicMaterial({
+      map: tex,
+      transparent: true,
+      color: new THREE.Color(BOARD_GAIN, BOARD_GAIN, BOARD_GAIN),
+      side: THREE.FrontSide,
+    });
+    this.track(mat);
+    const panel = new THREE.Mesh(this.geo(new THREE.PlaneGeometry(w, h)), mat);
+    panel.position.set(0, postH + h * 0.4, 0.06);
+    g.add(panel);
+    const back = new THREE.Mesh(
+      this.geo(new THREE.BoxGeometry(w * 1.02, h * 1.06, 0.07)),
+      this.timber,
+    );
+    back.position.set(0, postH + h * 0.4, 0);
+    back.castShadow = true;
+    g.add(back);
+    return g;
+  }
+
+  /**
+   * The checkpoint approach gantry: a trestle straddling the route carrying the
+   * question and all four lettered answers at full size, positioned so the player
+   * walks under it while still on flat snow. No collider — see layout.ts.
+   */
+  makeGantry(w: number, h: number, clear: number, tex: THREE.Texture): {
+    group: THREE.Group;
+    panel: THREE.MeshBasicMaterial;
+  } {
+    const g = new THREE.Group();
+    const legH = clear + h;
+    const legX = (w + 2.2) / 2;
+    const leg = this.geo(new THREE.BoxGeometry(0.3, legH, 0.3));
+    for (const s of [-1, 1]) {
+      const m = new THREE.Mesh(leg, this.timber);
+      m.position.set(s * legX, legH / 2, 0);
+      m.castShadow = m.receiveShadow = true;
+      g.add(m);
+      // Diagonal brace, so it reads as built rather than floating.
+      const brace = new THREE.Mesh(this.geo(new THREE.BoxGeometry(0.16, 2.6, 0.16)), this.timber);
+      brace.position.set(s * legX - s * 0.75, 1.5, 0);
+      brace.rotation.z = s * 0.5;
+      brace.castShadow = true;
+      g.add(brace);
+    }
+    const beam = new THREE.Mesh(
+      this.geo(new THREE.BoxGeometry(w + 2.9, 0.34, 0.34)),
+      this.timber,
+    );
+    beam.position.y = legH + 0.1;
+    beam.castShadow = true;
+    g.add(beam);
+
+    const panelMat = new THREE.MeshBasicMaterial({
+      map: tex,
+      transparent: true,
+      color: new THREE.Color(BOARD_GAIN, BOARD_GAIN, BOARD_GAIN),
+      side: THREE.FrontSide,
+    });
+    this.track(panelMat);
+    const panel = new THREE.Mesh(this.geo(new THREE.PlaneGeometry(w, h)), panelMat);
+    panel.position.set(0, clear + h / 2, 0.14);
+    g.add(panel);
+    const back = new THREE.Mesh(
+      this.geo(new THREE.BoxGeometry(w * 1.01, h * 1.02, 0.12)),
+      this.timber,
+    );
+    back.position.set(0, clear + h / 2, 0.04);
+    back.castShadow = back.receiveShadow = true;
+    g.add(back);
+
+    return { group: g, panel: panelMat };
   }
 
   /* ---------------------------------------------------------------- */

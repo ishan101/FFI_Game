@@ -73,6 +73,10 @@ export function jumpReach(dy: number, speed: number = WALK_SPEED): number {
 /** Hard ceiling on any authored jump: fraction of the walking player's reach. */
 export const SAFETY_FRACTION = 0.75;
 
+/** Tallest step-up the level may ever ask for, on the walking line. Anything
+ *  above this and a walking phone player starts clipping the lip. */
+export const MAX_AUTHORED_STEP_UP = MAX_JUMP_RISE * SAFETY_FRACTION;
+
 /* ------------------------------------------------------------------ */
 /* 2. Checkpoints                                                      */
 /* ------------------------------------------------------------------ */
@@ -84,10 +88,24 @@ export { CHECKPOINT_Z };
  *  The screenshot harness relies on `spawnPoint(i).z === CHECKPOINT_Z[i] + 12`
  *  (it derives the flagpole position from it), so this is effectively fixed. */
 export const SPAWN_LEAD_Z = 12;
-/** Distance from the marker at which the quiz arms. Must be > SPAWN_LEAD_Z so
- *  the question is already up when the harness teleports the player to spawn. */
-export const ARM_RADIUS_Z = 17;
+/**
+ * Distance from the marker at which the quiz arms. Must be > SPAWN_LEAD_Z so
+ * the question is already up when the harness teleports the player to spawn.
+ *
+ * Was 17 and fired on proximity alone, which meant the question could appear
+ * while the player was mid-jump over the last traversal hurdle — the play-tester
+ * reported "the question comes in the air, and is easy to miss". Two things fix
+ * that: the director now requires the player to be GROUNDED for
+ * `ARM_GROUNDED_BEAT` before arming (see DirectorSystem), and the whole band
+ * from here to past the answer platforms is kept clear of traversal obstacles by
+ * `auditStagingClearance()`, so there is nothing left to be mid-jump over.
+ */
+export const ARM_RADIUS_Z = 20;
 export const ARM_RADIUS_X = 26;
+/** Seconds of continuous grounded contact inside the arming volume before the
+ *  question appears. Long enough that a landing is over, short enough that the
+ *  player never walks into the gate wondering what the question is. */
+export const ARM_GROUNDED_BEAT = 0.42;
 
 /* ---- the four answer platforms ---------------------------------- */
 
@@ -140,22 +158,30 @@ export const launchZ = (cp: number): number =>
 
 /**
  * Panel size in metres. The aspect MUST equal signage.ts's BOARD_TEX_W /
- * BOARD_TEX_H (1536 / 568 = 2.7042) or the type is stretched.
+ * BOARD_TEX_H (1280 / 600 = 2.13333) or the type is stretched; the director
+ * asserts it against `BOARD_TEX_ASPECT` on boot.
  *
- * Was 5.4 m wide, which at the old 6.8 m lane spacing left 1.4 m between
- * neighbouring boards and at the new 4.8 m spacing would have overlapped them
- * outright. 4.0 m keeps 0.8 m of daylight between boards and raises the texel
- * density from 285 to 384 px per metre, so the smaller board is actually
- * *sharper* than the old one.
+ * The play-tester photographed the cluster from the approach and could not read
+ * a single answer. The board was 4.0 x 1.479 m carrying ~132 px glyphs on a
+ * 568 px-tall texture, i.e. 0.34 m of letter height — about five screen pixels
+ * from 26 m out on a phone. The panel is now 4.4 x 2.06 m (1.7x the area) with
+ * a squarer texture that gives the auto-fitted type 158 px on a 600 px canvas,
+ * i.e. 0.54 m of letter height: 1.6x taller glyphs AND more pixels per glyph.
+ *
+ * 4.4 m is the widest panel that still leaves 0.4 m of daylight between
+ * neighbouring boards at LANE_SPACING 4.8.
  */
-export const BOARD_W = 4.0;
-export const BOARD_H = 1.479;
+export const BOARD_TEX_ASPECT_EXPECTED = 1280 / 600;
+export const BOARD_W = 4.4;
+export const BOARD_H = BOARD_W / BOARD_TEX_ASPECT_EXPECTED;
 /**
  * Board bottom above the plinth's top face. The player's capsule is 1.42 m tall,
  * so anything below 1.42 would be intersecting his head while he stands on the
- * plinth he just picked. 1.62 leaves 0.2 m of clearance.
+ * plinth he just picked. 1.72 leaves 0.3 m of clearance and lifts the taller
+ * panel clear of the rampart crest, so it is readable over the wall from the
+ * approach instead of peeping over it.
  */
-export const BOARD_LIFT = 1.62;
+export const BOARD_LIFT = 1.72;
 /**
  * Board plane on the plinth's APPROACH (+Z) edge, inside the footprint so its
  * posts land on stone instead of hanging in the air.
@@ -167,9 +193,9 @@ export const BOARD_LIFT = 1.62;
  * player was level with the cluster every board was behind its own plinth.
  *
  * Just clear of the rampart's front face (the barrier is BARRIER_THICKNESS deep
- * and centred on the plinth, so its face is at +PAD_D/2): the board is 4.0 m wide
- * against a 3.0 m opening, so 0.5 m of it overhangs the ice pillar either side
- * and it has to sit in front of that, not inside it.
+ * and centred on the plinth, so its face is at +PAD_D/2): the board is wider
+ * than the 3.0 m opening, so part of it overhangs the ice pillar either side and
+ * it has to sit in front of that, not inside it.
  */
 export const BOARD_Z = PAD_D / 2 + 0.14;
 /** Board posts, relative to BOARD_Z. Far enough back that they stand on the
@@ -183,6 +209,35 @@ export const BOARD_POST_Z_OFFSET = -0.22;
  * the approach stone 2.6 m out and 2.7 m below the middle of the board.
  */
 export const BOARD_TILT = 0.26;
+
+/* ---- the approach gantry ---------------------------------------- */
+
+/**
+ * THE APPROACH SIGN
+ * -----------------
+ * A gantry straddling the route at the cairn carrying the question and all four
+ * lettered answers at full size. It exists because the four boards, however big,
+ * are 26 m past the point where the quiz arms — the play-tester's complaint was
+ * that "at that time, the answers are not clearly visible". This sign is 3 m from
+ * his face as he walks under it, so the reading happens on the ground, at
+ * walking pace, before he is anywhere near a jump.
+ *
+ * Deliberately collider-free: it must never be something you can be blocked by
+ * or stand on.
+ */
+/** Aspect of the gantry texture (see signage.ts makeApproachSignTexture). */
+export const GANTRY_TEX_ASPECT_EXPECTED = 1280 / 720;
+export const GANTRY_W = 9.6;
+export const GANTRY_H = GANTRY_W / GANTRY_TEX_ASPECT_EXPECTED;
+/** Clearance under the panel: the player walks beneath it. */
+export const GANTRY_CLEAR = 2.9;
+/**
+ * Route offset of the gantry from the cairn, towards the approach. Chosen so the
+ * sign is INSIDE the arming radius (20) and still ahead of the respawn point
+ * (SPAWN_LEAD_Z, 12): the player meets it just after the question appears, and a
+ * player who has just died walks towards it rather than away from it.
+ */
+export const GANTRY_LEAD_Z = 9;
 
 /* ------------------------------------------------------------------ */
 /* 2b. The checkpoint gate barrier                                     */
@@ -230,6 +285,8 @@ export const BOARD_TILT = 0.26;
  * up the gully walls; from there to |x| = 400 the seal is two collider-only
  * blocks buried inside the massif, 520 m tall, which nothing can climb over,
  * squeeze past or drop under.
+ *
+ * The traversal course now uses exactly this pattern — see section 3.
  */
 
 /** Crest height of the visible rampart above the ground beneath it. */
@@ -273,17 +330,27 @@ export function gateOpenings(): GateSpan[] {
   return out;
 }
 
+/**
+ * Tile [-sealX, +sealX] with everything the openings do NOT cover. Shared by the
+ * checkpoint rampart and by every traversal band, because "the seal is an exact
+ * complement of the openings" is the one property that makes either of them
+ * impossible to walk through, and it should only be implemented once.
+ */
+function solidSpans(openings: GateSpan[], sealX: number): GateSpan[] {
+  const out: GateSpan[] = [];
+  let x = -sealX;
+  for (const o of openings) {
+    if (o.x0 > x) out.push({ x0: x, x1: o.x0 });
+    x = Math.max(x, o.x1);
+  }
+  out.push({ x0: x, x1: sealX });
+  return out;
+}
+
 /** The impassable spans. Together with `gateOpenings()` these tile
  *  [-BARRIER_SEAL_X, +BARRIER_SEAL_X] with no gaps and no overlaps. */
 export function gateSolidSpans(): GateSpan[] {
-  const out: GateSpan[] = [];
-  let x = -BARRIER_SEAL_X;
-  for (const o of gateOpenings()) {
-    if (o.x0 > x) out.push({ x0: x, x1: o.x0 });
-    x = o.x1;
-  }
-  out.push({ x0: x, x1: BARRIER_SEAL_X });
-  return out;
+  return solidSpans(gateOpenings(), BARRIER_SEAL_X);
 }
 
 export interface BarrierBox {
@@ -375,8 +442,48 @@ export const POLE_TOP_LOCAL_Y = POLE_HEIGHT - 0.6;
 /* 3. The traversal course                                             */
 /* ------------------------------------------------------------------ */
 
-export type PlatformKind = 'stone' | 'ice' | 'timber' | 'pillar' | 'ridge';
+/**
+ * WHY THE COURSE IS BUILT OUT OF BANDS
+ * ------------------------------------
+ * It used to be built out of `chain()`s: runs of 2-3 m stepping platforms with a
+ * lateral `sway`, plus a `ridge()` that defaulted to 26 m wide. Everything sat
+ * inside |x| <= 13 of a corridor that is 68 m wide, so the player walked past all
+ * of it on open snow. The play-tester's verdict — "I am able to cross by
+ * bypassing hurdles" — was exactly right, and a previous pass calling them
+ * "flavour obstacles, not gates" was exactly wrong: if you can walk round every
+ * obstacle, the platforming does not exist.
+ *
+ * So the traversal course now uses the same shape as the checkpoint gate, which
+ * is the one thing in this level that has been *proven* unavoidable by a real
+ * play-test: a blocking volume across the WHOLE corridor, sealed out to the
+ * playable bounds with collider-only blocks, with openings only where the player
+ * is meant to cross.
+ *
+ * Two styles of band:
+ *
+ *  STEP band — a low wall right across the gully whose crest IS the opening. The
+ *    crest stands `rise` (1.2-1.55 m) above the snow immediately in front of it,
+ *    so it cannot be walked over (any collider whose top is above the player's
+ *    feet blocks him: PlayerSystem has no step-up) but is always inside the jump
+ *    budget. Three of them 3.8 m apart make a genuine staircase up the ramp,
+ *    which is what the diagonal "scenery" chain was trying and failing to be.
+ *
+ *  GATE band — a tall, unjumpable wall (BAND_GATE_RISE, 4.4 m) pierced by two
+ *    openings, each plugged by a landing platform exactly the width of its
+ *    opening, with an approach stone in front of it. Structurally identical to
+ *    the checkpoint rampart, minus the quiz. One per segment, on the flat bench,
+ *    as the set-piece.
+ *
+ * Nothing here can kill or soft-lock. Every crest and every plug stands on the
+ * walkable gully floor: fluff the jump and you bonk the face, land on snow, and
+ * walk back. The crest also always sits ABOVE the ground behind it, so a player
+ * who has crossed can always get back the way he came.
+ */
 
+export type PlatformKind = 'stone' | 'ice' | 'timber' | 'pillar' | 'ridge';
+export type BandStyle = 'step' | 'gate';
+
+/** A landing surface: the plug in a gate band's opening, or its approach stone. */
 export interface PlatformSpec {
   kind: PlatformKind;
   x: number;
@@ -387,164 +494,328 @@ export interface PlatformSpec {
   top: number;
   /** Height of the top above the terrain directly under the centre. */
   rise: number;
-  /** Set on the platform you are expected to leap to from the previous one. */
-  fromIndex: number;
-  /** Decorative rope rail along the +x/-x edges (timber walkways). */
   rails?: boolean;
+}
+
+export interface BandSpec {
+  /** Segment i runs from checkpoint i's platforms to checkpoint i+1. */
+  segment: number;
+  index: number;
+  label: string;
+  kind: PlatformKind;
+  style: BandStyle;
+  /** Centre of the band along the route. */
+  z: number;
+  /** Thickness along the route. */
+  d: number;
+  /** STEP bands: crest above the snow immediately in front of the block. */
+  rise: number;
+  /** GATE bands: lateral openings, each exactly plugged by one of `plugs`. */
+  openings: GateSpan[];
+  plugs: PlatformSpec[];
+  launches: PlatformSpec[];
+  /** Timber hand-lines along the crest, pointing down the route. */
+  rails: boolean;
+  seed: number;
 }
 
 export interface CourseSegment {
-  /** Segment i runs from checkpoint i's platforms to checkpoint i+1. */
   index: number;
   name: string;
-  platforms: PlatformSpec[];
+  bands: BandSpec[];
 }
 
-interface ChainOptions {
+/** Width of one modelled block inside the corridor. Small enough that the flat
+ *  crest of a block never rides more than ~0.5 m above the undulating snow it
+ *  spans, which is what keeps the step-up honest at every x. */
+const BAND_SEG_W = 2.4;
+/** Coarser blocks out on the flanks, where the wall is scenery, not gameplay. */
+const BAND_FLANK_SEG_W = 6;
+/** Modelled out to here; sealed with buried collider-only blocks beyond. */
+export const BAND_VISIBLE_X = BARRIER_VISIBLE_X;
+export const BAND_SEAL_X = BARRIER_SEAL_X;
+/** Minimum crest clearance over the HIGHEST ground inside a block's footprint.
+ *  Guarantees no block is ever undercut into a walkable ramp, whatever the
+ *  gradient — including out on the gully walls where the ground climbs fast. */
+const BAND_FLANK_CLEAR = 0.4;
+/** Collider skirt below a step band, so it is solid from the side. */
+const BAND_FOOT_DEPTH = 5;
+/** Crest of a gate band's wall above the ground: unjumpable by construction
+ *  (4.4 m against a 2.44 m apex, 3.15 m of it even from a plug top). */
+export const BAND_GATE_RISE = 4.4;
+/** Depth of a gate band's plug platform and therefore of its wall. */
+export const BAND_PLUG_D = 3.0;
+export const BAND_PLUG_W = 3.0;
+export const BAND_PLUG_RISE = 1.25;
+
+export interface BandBox {
+  x0: number;
+  x1: number;
+  top: number;
+  bottom: number;
+  /** Lowest ground on the approach side, one capsule radius out: this is the
+   *  ground the player is actually standing on when the block stops him. */
+  groundFront: number;
+  groundMin: number;
+  groundMax: number;
+  visible: boolean;
+  /** What the player has to climb here: top - groundFront. */
+  stepUp: number;
+}
+
+/**
+ * One band as a list of axis-aligned boxes, exactly as the runtime will register
+ * them. The runtime builds meshes from the visible ones and colliders from all of
+ * them, and the audits classify these same boxes, so what is asserted is what is
+ * built.
+ */
+export function bandBoxes(band: BandSpec, height: HeightFn = terrainHeight): BandBox[] {
+  const t = band.d / 2;
+  const frontZ = band.z + t + PLAYER_RADIUS;
+  const out: BandBox[] = [];
+
+  const push = (x0: number, x1: number, visible: boolean): void => {
+    if (x1 - x0 <= 1e-6) return;
+    const n = Math.min(64, Math.max(4, Math.round((x1 - x0) / 1.2)));
+    let lo = Infinity;
+    let hi = -Infinity;
+    let front = Infinity;
+    for (let i = 0; i <= n; i++) {
+      const x = x0 + ((x1 - x0) * i) / n;
+      const hf = height(x, frontZ);
+      if (hf < front) front = hf;
+      for (const dz of [-t, 0, t]) {
+        const h = height(x, band.z + dz);
+        if (h < lo) lo = h;
+        if (h > hi) hi = h;
+      }
+    }
+    if (front < lo) lo = front;
+
+    let top: number;
+    if (!visible) top = hi + BARRIER_SEAL_HALF_HEIGHT;
+    else if (band.style === 'gate') top = hi + BAND_GATE_RISE;
+    else top = Math.max(front + band.rise, hi + BAND_FLANK_CLEAR);
+
+    out.push({
+      x0,
+      x1,
+      top,
+      bottom: visible ? lo - BAND_FOOT_DEPTH : lo - BARRIER_SEAL_HALF_HEIGHT,
+      groundFront: front,
+      groundMin: lo,
+      groundMax: hi,
+      visible,
+      stepUp: top - front,
+    });
+  };
+
+  for (const s of solidSpans(band.openings, BAND_SEAL_X)) {
+    if (s.x0 < -BAND_VISIBLE_X) push(s.x0, Math.min(s.x1, -BAND_VISIBLE_X), false);
+    const vx0 = Math.max(s.x0, -BAND_VISIBLE_X);
+    const vx1 = Math.min(s.x1, BAND_VISIBLE_X);
+    if (vx1 > vx0) {
+      // Fine blocks across the walkable corridor, coarse ones up the flanks.
+      const cut0 = Math.max(vx0, -CORRIDOR_FLAT);
+      const cut1 = Math.min(vx1, CORRIDOR_FLAT);
+      const tile = (a: number, b: number, w: number): void => {
+        if (b - a <= 1e-6) return;
+        const n = Math.max(1, Math.round((b - a) / w));
+        for (let i = 0; i < n; i++) push(a + ((b - a) * i) / n, a + ((b - a) * (i + 1)) / n, true);
+      };
+      tile(vx0, Math.min(cut0, vx1), BAND_FLANK_SEG_W);
+      tile(cut0, cut1, BAND_SEG_W);
+      tile(Math.max(cut1, vx0), vx1, BAND_FLANK_SEG_W);
+    }
+    if (s.x1 > BAND_VISIBLE_X) push(Math.max(s.x0, BAND_VISIBLE_X), s.x1, false);
+  }
+
+  return out;
+}
+
+/** Crest height of whatever covers `x` in this band, or -Infinity if nothing
+ *  does (which for a correctly sealed band only happens inside an opening). */
+export function bandCrestAt(band: BandSpec, x: number, boxes?: BandBox[]): number {
+  let best = -Infinity;
+  for (const b of boxes ?? bandBoxes(band)) {
+    if (x >= b.x0 && x <= b.x1 && b.top > best) best = b.top;
+  }
+  return best;
+}
+
+/* ---- the authored course ---------------------------------------- */
+
+/**
+ * Route benches — see heightfield.ts BENCH_U — are u in [30,110], [180,260],
+ * [330,410], [480,610]; the ramps are the stretches in between. Each segment
+ * therefore gets a staircase and a hurdle on the ramp, and its gate band on the
+ * flat bench where the jump budget is not being eaten by the gradient.
+ *
+ * Every band is clear of `stagingBand()`, so the last thing the player does
+ * before a checkpoint arms is walk, not jump.
+ */
+interface StepOptions {
+  u: number;
   kind: PlatformKind;
-  /** Route distance (u = -z) of the first platform centre. */
-  u0: number;
-  count: number;
-  /** Centre-to-centre spacing along the route. */
-  step: number;
-  w: number;
-  d: number;
-  /** Top height above local ground for the first platform. */
   rise: number;
-  /** Lateral zigzag, alternating +/-. */
-  sway?: number;
-  /** Lateral centre of the chain. */
-  x0?: number;
-  /** Keep every top at the height of the first (only sane on a flat bench). */
-  level?: boolean;
+  d: number;
+  label: string;
   rails?: boolean;
 }
 
-const MIN_RISE = 0.45;
-const MAX_RISE = 1.8;
-
-/**
- * A run of stepping platforms along the route. On a ramp the ground climbs
- * faster than any sensible platform chain, so tops are pinned to `ground+rise`
- * and the step-up between platforms ends up being the ground's own gain — which
- * is what makes a ramp chain read as a staircase. On a bench (`level`) the tops
- * are held flat and the jump is purely horizontal.
- */
-function chain(out: PlatformSpec[], o: ChainOptions): void {
-  const sway = o.sway ?? 0;
-  const x0 = o.x0 ?? 0;
-  let firstTop = 0;
-  for (let k = 0; k < o.count; k++) {
-    const x = x0 + (k % 2 === 0 ? -sway : sway);
-    const z = -(o.u0 + k * o.step);
-    const ground = terrainHeight(x, z);
-    let top = ground + o.rise;
-    if (k === 0) firstTop = top;
-    else if (o.level) top = Math.min(Math.max(firstTop, ground + MIN_RISE), ground + MAX_RISE);
-    out.push({
-      kind: o.kind,
-      x,
-      z,
-      w: o.w,
-      d: o.d,
-      top,
-      rise: top - ground,
-      fromIndex: k === 0 ? -1 : out.length - 1,
-      rails: o.rails,
-    });
-  }
+interface GateOptions {
+  u: number;
+  kind: PlatformKind;
+  label: string;
+  /** Lane centres of the openings. */
+  lanes: number[];
+  rise?: number;
+  rails?: boolean;
 }
 
-/** A wind drift / ice ridge spanning the corridor: hop over it or go round. */
-function ridge(out: PlatformSpec[], u: number, rise = 1.0, w = 26, d = 1.7): void {
-  const z = -u;
-  const ground = terrainHeight(0, z);
+function stepBand(out: BandSpec[], segment: number, o: StepOptions): void {
   out.push({
-    kind: 'ridge',
-    x: 0,
-    z,
-    w,
-    d,
-    top: ground + rise,
-    rise,
-    fromIndex: -1,
+    segment,
+    index: out.length,
+    label: o.label,
+    kind: o.kind,
+    style: 'step',
+    z: -o.u,
+    d: o.d,
+    rise: o.rise,
+    openings: [],
+    plugs: [],
+    launches: [],
+    rails: o.rails === true,
+    seed: 5100 + segment * 977 + out.length * 131,
   });
 }
 
-/**
- * The authored course. Three segments, one per gap between checkpoints, each
- * with a ramp section (a climbing staircase of stepping platforms) and a bench
- * set-piece on the flat ground before the next checkpoint (level jumps, which
- * is where the real leaps live because the ground is not stealing the budget).
- *
- * Route benches — see heightfield.ts BENCH_U — are u in [30,110], [180,260],
- * [330,410], [480,610]; the ramps are the stretches in between.
- */
+function gateBand(out: BandSpec[], segment: number, o: GateOptions): void {
+  const z = -o.u;
+  const rise = o.rise ?? BAND_PLUG_RISE;
+  const openings: GateSpan[] = [];
+  const plugs: PlatformSpec[] = [];
+  const launches: PlatformSpec[] = [];
+  const lz = z + BAND_PLUG_D / 2 + LAUNCH_GAP + LAUNCH_D / 2;
+  for (const x of o.lanes) {
+    openings.push({ x0: x - BAND_PLUG_W / 2, x1: x + BAND_PLUG_W / 2 });
+    plugs.push({
+      kind: o.kind,
+      x,
+      z,
+      w: BAND_PLUG_W,
+      d: BAND_PLUG_D,
+      top: terrainHeight(x, z) + rise,
+      rise,
+      rails: o.rails,
+    });
+    launches.push({
+      kind: 'stone',
+      x,
+      z: lz,
+      w: LAUNCH_W,
+      d: LAUNCH_D,
+      top: terrainHeight(x, lz) + LAUNCH_RISE,
+      rise: LAUNCH_RISE,
+    });
+  }
+  // Sorted because `solidSpans` walks the openings in ascending x.
+  openings.sort((a, b) => a.x0 - b.x0);
+  out.push({
+    segment,
+    index: out.length,
+    label: o.label,
+    kind: o.kind,
+    style: 'gate',
+    z,
+    d: BAND_PLUG_D,
+    rise: BAND_GATE_RISE,
+    openings,
+    plugs,
+    launches,
+    rails: o.rails === true,
+    seed: 5100 + segment * 977 + out.length * 131,
+  });
+}
+
+/** Centre-to-centre spacing of a staircase's steps. Sized so a crest-to-crest
+ *  hop stays under the safety fraction on the steepest ramp (0.36). */
+const STAIR_STEP = 3.8;
+const STAIR_RISE = 1.3;
+const STAIR_D = 2.2;
+
 export function buildCourse(): CourseSegment[] {
   const segments: CourseSegment[] = [];
 
-  /* ---- segment 0: the moraine, then the ice causeway ---- */
+  /* ---- segment 0: the moraine steps, then the ice causeway ---- */
   {
-    const p: PlatformSpec[] = [];
-    // Ramp 108..182: boulders left by a glacier, climbing the grade.
-    chain(p, { kind: 'stone', u0: 120, count: 5, step: 3.6, w: 2.4, d: 2.4, rise: 0.8, sway: 0.75 });
-    // A drifted ice ridge across the gully. Small enough to hop onto.
-    ridge(p, 141, 1.0);
-    chain(p, { kind: 'ice', u0: 152, count: 3, step: 4.0, w: 2.9, d: 2.9, rise: 1.1, sway: 0.6 });
-    // Bench 180..260: level blue-ice blocks with real gaps between them.
-    chain(p, {
-      kind: 'ice', u0: 187, count: 4, step: 4.7, w: 3.0, d: 3.0, rise: 1.35, level: true,
-    });
-    segments.push({ index: 0, name: 'The Moraine', platforms: p });
+    const b: BandSpec[] = [];
+    for (let k = 0; k < 3; k++) {
+      stepBand(b, 0, {
+        u: 118 + k * STAIR_STEP,
+        kind: 'stone',
+        rise: STAIR_RISE,
+        d: STAIR_D,
+        label: `moraine step ${k + 1}`,
+      });
+    }
+    stepBand(b, 0, { u: 140, kind: 'ridge', rise: 1.5, d: 2.6, label: 'the wind drift' });
+    stepBand(b, 0, { u: 152, kind: 'ice', rise: 1.25, d: 2.2, label: 'causeway lip 1' });
+    stepBand(b, 0, { u: 155.8, kind: 'ice', rise: 1.25, d: 2.2, label: 'causeway lip 2' });
+    gateBand(b, 0, { u: 190, kind: 'ice', label: 'the ice gate', lanes: [-4.2, 4.2] });
+    segments.push({ index: 0, name: 'The Moraine', bands: b });
   }
 
-  /* ---- segment 1: the timber stair, then the broken bridge ---- */
+  /* ---- segment 1: the expedition stair, then the trestle ---- */
   {
-    const p: PlatformSpec[] = [];
-    // Ramp 258..332: an expedition ladder-and-deck staircase.
-    chain(p, {
-      kind: 'timber', u0: 268, count: 6, step: 4.2, w: 3.2, d: 3.0, rise: 1.3, sway: 0.5,
-      rails: true,
+    const b: BandSpec[] = [];
+    for (let k = 0; k < 3; k++) {
+      stepBand(b, 1, {
+        u: 268 + k * STAIR_STEP,
+        kind: 'timber',
+        rise: STAIR_RISE,
+        d: STAIR_D,
+        label: `expedition stair ${k + 1}`,
+        rails: true,
+      });
+    }
+    stepBand(b, 1, { u: 292, kind: 'ridge', rise: 1.5, d: 2.6, label: 'the cornice' });
+    stepBand(b, 1, { u: 304, kind: 'ice', rise: 1.25, d: 2.2, label: 'serac lip 1' });
+    stepBand(b, 1, { u: 307.8, kind: 'ice', rise: 1.25, d: 2.2, label: 'serac lip 2' });
+    gateBand(b, 1, {
+      u: 340, kind: 'timber', label: 'the broken bridge', lanes: [-4.2, 4.2], rails: true,
     });
-    ridge(p, 296, 1.05);
-    // Bench 330..410: a rope bridge with its middle span gone. Narrow decks,
-    // level tops, and the widest single leap in the game.
-    chain(p, {
-      kind: 'timber', u0: 336, count: 2, step: 8.0, w: 1.7, d: 6.0, rise: 1.5, level: true,
-      rails: true,
-    });
-    chain(p, {
-      kind: 'timber', u0: 350, count: 1, step: 0, w: 4.2, d: 4.0, rise: 1.5, rails: true,
-    });
-    // Shifted 1.5 downhill (was u0 356.5, step 4.6): the tail block used to
-    // finish at u = 361.1, which put its far edge 0.5 m inside checkpoint 2's
-    // staging band and dropped a timber/ice cluster right beside the gate.
-    // `auditStagingClearance()` now guards this.
-    chain(p, {
-      kind: 'ice', u0: 355, count: 2, step: 4.2, w: 2.8, d: 2.8, rise: 1.3, level: true, sway: 0.5,
-    });
-    segments.push({ index: 1, name: 'The Broken Bridge', platforms: p });
+    segments.push({ index: 1, name: 'The Broken Bridge', bands: b });
   }
 
-  /* ---- segment 2: wind-carved pillars, then the summit steps ---- */
+  /* ---- segment 2: wind-carved steps, then the summit gate ---- */
   {
-    const p: PlatformSpec[] = [];
-    // Ramp 408..482, the steepest grade in the level (0.36).
-    chain(p, {
-      kind: 'pillar', u0: 418, count: 6, step: 3.8, w: 2.2, d: 2.2, rise: 1.0, sway: 0.4,
-    });
-    ridge(p, 448, 1.1);
-    chain(p, {
-      kind: 'pillar', u0: 458, count: 4, step: 3.7, w: 2.3, d: 2.3, rise: 1.0, sway: 0.4,
-    });
-    // Bench 480..610: the last flat run up to checkpoint 4.
-    chain(p, {
-      kind: 'ice', u0: 488, count: 3, step: 4.7, w: 3.0, d: 3.0, rise: 1.4, level: true,
-    });
-    segments.push({ index: 2, name: 'The Wind Pillars', platforms: p });
+    const b: BandSpec[] = [];
+    for (let k = 0; k < 3; k++) {
+      stepBand(b, 2, {
+        u: 418 + k * STAIR_STEP,
+        kind: 'pillar',
+        rise: STAIR_RISE,
+        d: STAIR_D,
+        label: `wind step ${k + 1}`,
+      });
+    }
+    stepBand(b, 2, { u: 442, kind: 'ridge', rise: 1.5, d: 2.6, label: 'the sastrugi' });
+    stepBand(b, 2, { u: 456, kind: 'pillar', rise: 1.25, d: 2.2, label: 'summit lip 1' });
+    stepBand(b, 2, { u: 459.8, kind: 'pillar', rise: 1.25, d: 2.2, label: 'summit lip 2' });
+    gateBand(b, 2, { u: 490, kind: 'ice', label: 'the summit gate', lanes: [-4.2, 4.2] });
+    segments.push({ index: 2, name: 'The Wind Pillars', bands: b });
   }
 
   return segments;
+}
+
+/** Every band in route order, flattened. */
+export function allBands(): BandSpec[] {
+  const out: BandSpec[] = [];
+  for (const s of buildCourse()) out.push(...s.bands);
+  return out;
 }
 
 /* ------------------------------------------------------------------ */
@@ -562,6 +833,8 @@ export interface JumpAudit {
   runReach: number;
   /** gap / walkReach. Must stay below SAFETY_FRACTION. */
   load: number;
+  /** rise / MAX_AUTHORED_STEP_UP. Must stay below 1. */
+  riseLoad: number;
 }
 
 function auditJump(label: string, gap: number, rise: number): JumpAudit {
@@ -574,16 +847,8 @@ function auditJump(label: string, gap: number, rise: number): JumpAudit {
     walkReach,
     runReach,
     load: walkReach > 0 ? gap / walkReach : Infinity,
+    riseLoad: rise / MAX_AUTHORED_STEP_UP,
   };
-}
-
-/** Edge-to-edge horizontal gap between two boxes, along the line of travel. */
-function boxGap(a: PlatformSpec, b: PlatformSpec): number {
-  const dx = Math.abs(b.x - a.x);
-  const dz = Math.abs(b.z - a.z);
-  const overlapX = Math.max(0, dx - (a.w + b.w) / 2);
-  const overlapZ = Math.max(0, dz - (a.d + b.d) / 2);
-  return Math.hypot(overlapX, overlapZ);
 }
 
 /**
@@ -608,18 +873,44 @@ export function auditCourse(): JumpAudit[] {
   }
 
   for (const seg of buildCourse()) {
-    seg.platforms.forEach((p, i) => {
-      if (p.fromIndex < 0) {
-        // Entered from the snow: only the step-up matters.
-        out.push(auditJump(`seg${seg.index} snow -> ${p.kind} #${i}`, 0, p.rise));
-        return;
+    let prev: BandSpec | null = null;
+    for (const band of seg.bands) {
+      const boxes = bandBoxes(band);
+      if (band.style === 'step') {
+        // The authored crossing: walk up to the face on the route line and hop.
+        let worst = 0;
+        for (const b of boxes) {
+          if (!b.visible || b.x1 < -6 || b.x0 > 6) continue;
+          if (b.stepUp > worst) worst = b.stepUp;
+        }
+        out.push(auditJump(`seg${seg.index} snow -> ${band.label} crest`, 0, worst));
+        // Chaining a staircase: crest to crest, which is how it is meant to read.
+        if (prev && prev.style === 'step') {
+          const gap = prev.z - prev.d / 2 - (band.z + band.d / 2);
+          if (gap > 0 && gap < 6) {
+            const rise = bandCrestAt(band, 0, boxes) - bandCrestAt(prev, 0);
+            out.push(auditJump(`seg${seg.index} ${prev.label} -> ${band.label} crest`, gap, rise));
+          }
+        }
+      } else {
+        for (let i = 0; i < band.plugs.length; i++) {
+          const plug = band.plugs[i];
+          const launch = band.launches[i];
+          out.push(auditJump(
+            `seg${seg.index} ${band.label} stone -> plug ${i}`,
+            LAUNCH_GAP,
+            plug.top - launch.top,
+          ));
+          const stripZ = plug.z + plug.d / 2 + LAUNCH_GAP / 2;
+          out.push(auditJump(
+            `seg${seg.index} ${band.label} snow -> plug ${i}`,
+            0,
+            plug.top - terrainHeight(plug.x, stripZ),
+          ));
+        }
       }
-      const from = seg.platforms[p.fromIndex];
-      out.push(
-        auditJump(`seg${seg.index} ${from.kind} #${p.fromIndex} -> ${p.kind} #${i}`,
-          boxGap(from, p), p.top - from.top),
-      );
-    });
+      prev = band;
+    }
   }
 
   return out;
@@ -731,6 +1022,106 @@ export function auditGateSeal(cp: number, step = 0.05, margin = 40): GateSealAud
   };
 }
 
+/* ---- traversal band seal ----------------------------------------- */
+
+export interface BandSealAudit {
+  segment: number;
+  label: string;
+  style: BandStyle;
+  z: number;
+  sampledHalfWidth: number;
+  samples: number;
+  /** Samples where a block crest stands above the snow in front of it. */
+  blockedSamples: number;
+  /** Samples covered by a plug platform (a legitimate crossing). */
+  platformSamples: number;
+  /** Samples the player could WALK past. Must be zero. */
+  openSamples: number;
+  openAt: number[];
+  /** Smallest crest-over-approach-snow anywhere. Must be > 0 or it is walkable. */
+  minStepUp: number;
+  /** Largest step-up on the walking line (|x| <= 6) and corridor-wide. */
+  lineStepUp: number;
+  maxStepUpInCorridor: number;
+  boxes: number;
+  visibleBoxes: number;
+  sealHalfWidth: number;
+}
+
+/**
+ * The traversal equivalent of `auditGateSeal`, and the reason defect 1 cannot
+ * come back: sweeps the full corridor plus margin at the band's z and asserts
+ * that at every single x the player is either blocked by a crest standing above
+ * the snow he is walking on, or standing in front of an authored plug platform.
+ *
+ * NOTE this is the *offline* audit. It proves the authored boxes tile the
+ * corridor; it does not prove the runtime registered them or that the capsule
+ * resolves against them. `tools/playtest.mjs` asserts both of those against the
+ * real bundle, because an offline audit once claimed the checkpoint gate was
+ * sealed while a human walked straight past it.
+ */
+export function auditBandSeal(
+  band: BandSpec,
+  step = 0.05,
+  margin = 40,
+  height: HeightFn = terrainHeight,
+): BandSealAudit {
+  const boxes = bandBoxes(band, height);
+  const half = CORRIDOR_FLAT + margin;
+  const frontZ = band.z + band.d / 2 + PLAYER_RADIUS;
+
+  let blocked = 0;
+  let platform = 0;
+  const openAt: number[] = [];
+  let minStepUp = Infinity;
+  let lineStepUp = 0;
+  let maxStepUp = 0;
+
+  const n = Math.round((half * 2) / step);
+  for (let i = 0; i <= n; i++) {
+    const x = -half + i * step;
+    let inPlug = false;
+    for (const p of band.plugs) {
+      if (x >= p.x - p.w / 2 && x <= p.x + p.w / 2) inPlug = true;
+    }
+    if (inPlug) {
+      platform++;
+      continue;
+    }
+    let crest = -Infinity;
+    for (const b of boxes) if (x >= b.x0 && x <= b.x1 && b.top > crest) crest = b.top;
+    const ground = height(x, frontZ);
+    const stepUp = crest - ground;
+    if (!Number.isFinite(crest) || stepUp <= 0) {
+      openAt.push(+x.toFixed(2));
+      continue;
+    }
+    blocked++;
+    if (stepUp < minStepUp) minStepUp = stepUp;
+    if (Math.abs(x) <= 6 && stepUp > lineStepUp) lineStepUp = stepUp;
+    if (Math.abs(x) <= CORRIDOR_FLAT && stepUp > maxStepUp) maxStepUp = stepUp;
+  }
+
+  return {
+    segment: band.segment,
+    label: band.label,
+    style: band.style,
+    z: band.z,
+    sampledHalfWidth: half,
+    samples: n + 1,
+    blockedSamples: blocked,
+    platformSamples: platform,
+    openSamples: openAt.length,
+    openAt: openAt.slice(0, 12),
+    minStepUp: Number.isFinite(minStepUp) ? minStepUp : 0,
+    lineStepUp,
+    maxStepUpInCorridor: maxStepUp,
+    boxes: boxes.length,
+    visibleBoxes: boxes.reduce((a, b) => a + (b.visible ? 1 : 0), 0),
+    sealHalfWidth: BAND_SEAL_X,
+  };
+}
+
 /* ---- route order ------------------------------------------------- */
 
 export interface RouteOrderAudit {
@@ -769,9 +1160,7 @@ export function auditRouteOrder(): RouteOrderAudit[] {
 
 export interface StagingConflict {
   segment: number;
-  index: number;
-  kind: PlatformKind;
-  x: number;
+  label: string;
   z: number;
   checkpoint: number;
   /** How far into the reserved band it reaches. */
@@ -779,46 +1168,67 @@ export interface StagingConflict {
 }
 
 /**
- * Traversal scenery must not stand in a checkpoint's staging area — the band
- * from just past the answer platforms back to just before the cairn. The
- * play-tester photographed a timber walkway apparently sitting beside the route
- * at a checkpoint; segment 1's tail used to finish 0.5 m inside checkpoint 2's
- * band, which is what put it there.
+ * The z range around a checkpoint that traversal geometry may not touch. It
+ * reaches from just past the answer platforms all the way back past the arming
+ * radius, so the last thing the player does before the question appears is WALK.
+ * That is half of the fix for "the question comes in the air": there is no jump
+ * left to be airborne over.
  */
-export function auditStagingClearance(clear = 8): StagingConflict[] {
+export function stagingBand(cp: number): { min: number; max: number } {
+  return {
+    min: answerZ(cp) - BARRIER_THICKNESS / 2 - 8,
+    max: CHECKPOINT_Z[cp] + ARM_RADIUS_Z + 2,
+  };
+}
+
+export function auditStagingClearance(): StagingConflict[] {
   const out: StagingConflict[] = [];
   for (const seg of buildCourse()) {
-    seg.platforms.forEach((p, i) => {
-      const pMin = p.z - p.d / 2;
-      const pMax = p.z + p.d / 2;
+    for (const band of seg.bands) {
+      const zMin = Math.min(band.z - band.d / 2, ...band.launches.map((l) => l.z - l.d / 2));
+      const zMax = Math.max(band.z + band.d / 2, ...band.launches.map((l) => l.z + l.d / 2));
       for (let cp = 0; cp < CHECKPOINT_COUNT; cp++) {
-        const bandMin = answerZ(cp) - BARRIER_THICKNESS / 2 - clear;
-        const bandMax = CHECKPOINT_Z[cp] + clear;
-        const overlap = Math.min(pMax, bandMax) - Math.max(pMin, bandMin);
+        const b = stagingBand(cp);
+        const overlap = Math.min(zMax, b.max) - Math.max(zMin, b.min);
         if (overlap > 0) {
-          out.push({
-            segment: seg.index, index: i, kind: p.kind, x: p.x, z: p.z, checkpoint: cp, overlap,
-          });
+          out.push({ segment: seg.index, label: band.label, z: band.z, checkpoint: cp, overlap });
         }
       }
-    });
+    }
   }
   return out;
 }
 
-/** Every traversal platform's lateral offset from the route centre. The course
- *  is meant to sit ON the walking line, not beside it. */
-export function auditOnRoute(): { maxAbsX: number; worst: string } {
-  let maxAbsX = 0;
+/** Does the course sit ON the walking line? Every band spans the whole corridor
+ *  by construction now, so what this reports is the crossing the player is
+ *  actually offered on the route centre — and that every band is centred on it. */
+export function auditOnRoute(): {
+  bands: number;
+  /** Worst step-up asked for on the walking line. */
+  maxLineStepUp: number;
+  /** Widest lateral offset of an authored crossing point from the route line. */
+  maxCrossingOffset: number;
+  worst: string;
+} {
+  let maxLineStepUp = 0;
+  let maxCrossingOffset = 0;
   let worst = '';
-  for (const seg of buildCourse()) {
-    seg.platforms.forEach((p, i) => {
-      const a = Math.abs(p.x) + p.w / 2;
-      if (a > maxAbsX) {
-        maxAbsX = a;
-        worst = `seg${seg.index} ${p.kind} #${i}`;
+  let count = 0;
+  for (const band of allBands()) {
+    count++;
+    const boxes = bandBoxes(band);
+    if (band.style === 'step') {
+      for (const b of boxes) {
+        if (!b.visible || b.x1 < -6 || b.x0 > 6) continue;
+        if (b.stepUp > maxLineStepUp) {
+          maxLineStepUp = b.stepUp;
+          worst = band.label;
+        }
       }
-    });
+    }
+    for (const p of band.plugs) {
+      maxCrossingOffset = Math.max(maxCrossingOffset, Math.abs(p.x) + p.w / 2);
+    }
   }
-  return { maxAbsX, worst };
+  return { bands: count, maxLineStepUp, maxCrossingOffset, worst };
 }

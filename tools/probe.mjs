@@ -60,6 +60,27 @@ const out = await page.evaluate(({ gateZ, lanes }) => {
   probe((lanes[1] + lanes[2]) / 2, gateZ, 'between B and C');
   probe(20, gateZ, 'x=20 (open snow)');
   probe(0, gateZ + 26, 'approach, well before gate');
+
+  // Every traversal band's authored crossing point, discovered from the
+  // colliders the runtime registered rather than from a list in this file.
+  const cols = player.colliders;
+  const groups = new Map();
+  for (const c of cols) {
+    if (!c.tag || !/^seg\d+-/.test(c.tag)) continue;
+    let e = groups.get(c.tag);
+    if (!e) groups.set(c.tag, (e = { tag: c.tag, z0: Infinity, z1: -Infinity, xs: [] }));
+    e.z0 = Math.min(e.z0, c.min.z);
+    e.z1 = Math.max(e.z1, c.max.z);
+    e.xs.push((c.min.x + c.max.x) / 2);
+  }
+  for (const e of [...groups.values()].sort((a, b) => b.z1 - a.z1)) {
+    if (/-stone$/.test(e.tag)) continue;
+    const plug = groups.get(`${e.tag}-plug`);
+    if (/-plug$/.test(e.tag)) continue;
+    const zMid = (e.z0 + e.z1) / 2;
+    const xs = plug ? [...new Set(plug.xs.map((v) => +v.toFixed(2)))] : [0];
+    for (const x of xs) probe(x, zMid, `${e.tag.replace(/^seg\d+-/, '')} @ x=${x}`);
+  }
   return rows;
 }, { gateZ: GATE_Z, lanes: LANES });
 

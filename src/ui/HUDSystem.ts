@@ -217,6 +217,9 @@ export class HUDSystem implements System, HUDService {
       off.on('player:respawned', ({ checkpoint }) => {
         this.screen('none');
         this.quiz.clearMarks();
+        // The question is live again but the player's eyes are on the character,
+        // so replay the banner's entrance rather than leaving it sitting there.
+        if (this.quiz.isVisible) this.quiz.flash();
         this.lastWrong = null;
         this.setProgress(checkpoint, this.total);
       }),
