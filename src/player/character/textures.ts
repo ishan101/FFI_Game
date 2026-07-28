@@ -330,9 +330,13 @@ export function makeFaceMap(size: number, aniso: number): THREE.Texture {
 
   // Cold-flushed cheeks and nose — the strongest "he is at altitude" cue
   // available in a diffuse map.
-  soft(0.25 - MU(0.036), AY(1.278), MU(0.02), MV(0.018), 'rgba(192,76,58,ALPHA)', 0.42);
-  soft(0.25 + MU(0.036), AY(1.278), MU(0.02), MV(0.018), 'rgba(192,76,58,ALPHA)', 0.42);
-  soft(0.25, AY(1.2745), MU(0.011), MV(0.009), 'rgba(198,86,64,ALPHA)', 0.34);
+  // Trimmed from 0.42/0.34. Windburn has to be a flush, not a stain: at close
+  // range the stronger version landed as two brown patches on the cheeks that
+  // read as dirt rather than as cold, and it muddied the mid-tone the whole face
+  // is judged on at distance.
+  soft(0.25 - MU(0.036), AY(1.278), MU(0.021), MV(0.019), 'rgba(196,88,68,ALPHA)', 0.29);
+  soft(0.25 + MU(0.036), AY(1.278), MU(0.021), MV(0.019), 'rgba(196,88,68,ALPHA)', 0.29);
+  soft(0.25, AY(1.2745), MU(0.011), MV(0.009), 'rgba(200,96,72,ALPHA)', 0.24);
   // Warmth on the brow bone.
   soft(0.25, AY(1.334), MU(0.042), MV(0.014), 'rgba(158,102,64,ALPHA)', 0.2);
 
@@ -341,9 +345,9 @@ export function makeFaceMap(size: number, aniso: number): THREE.Texture {
   // 12 mm. The eyeball's wet iris bead is geometry (mesh.ts) and sits exactly on
   // top of this paint; the paint supplies the whites, the corners and the lids,
   // which no amount of blob geometry can shape.
-  const eyeHW = MU(0.0135);
-  const eyeHH = MV(0.0066);
-  const irisR = MU(0.0062);
+  const eyeHW = MU(0.0152);
+  const eyeHH = MV(0.0078);
+  const irisR = MU(0.0072);
 
   const drawEye = (sign: number) => {
     const cu = 0.25 + sign * eyeDU;
@@ -356,8 +360,8 @@ export function makeFaceMap(size: number, aniso: number): THREE.Texture {
     // Kept light: at gameplay distance the socket, the brow and the fringe all
     // average together, and too much pigment turns the whole upper face into one
     // dark mass — the same failure as the old painted eyes, just browner.
-    soft(cu, eyeV + MV(0.004), MU(0.019), MV(0.014), 'rgba(104,64,46,ALPHA)', 0.28);
-    soft(cu, eyeV + MV(0.011), MU(0.017), MV(0.005), 'rgba(88,54,40,ALPHA)', 0.3);
+    soft(cu, eyeV + MV(0.004), MU(0.019), MV(0.014), 'rgba(104,64,46,ALPHA)', 0.2);
+    soft(cu, eyeV + MV(0.011), MU(0.017), MV(0.005), 'rgba(88,54,40,ALPHA)', 0.22);
 
     // Almond opening: two arcs meeting at the inner and outer canthus.
     g.save();
@@ -379,7 +383,7 @@ export function makeFaceMap(size: number, aniso: number): THREE.Texture {
     // Iris, sitting a touch high so he is not staring at his boots.
     const iy = cy - hh * 0.12;
     g.beginPath();
-    g.ellipse(cx, iy, irisR * w, MV(0.0062) * h, 0, 0, Math.PI * 2);
+    g.ellipse(cx, iy, irisR * w, MV(0.0072) * h, 0, 0, Math.PI * 2);
     g.fillStyle = '#4a2d13';
     g.fill();
     // Limbal ring: a real iris is darkest at its rim, and the ring is what
@@ -388,13 +392,13 @@ export function makeFaceMap(size: number, aniso: number): THREE.Texture {
     g.lineWidth = Math.max(1.5, MV(0.0012) * h);
     g.stroke();
     g.beginPath();
-    g.ellipse(cx, iy, irisR * w * 0.42, MV(0.0026) * h, 0, 0, Math.PI * 2);
+    g.ellipse(cx, iy, irisR * w * 0.44, MV(0.0031) * h, 0, 0, Math.PI * 2);
     g.fillStyle = '#0c0705';
     g.fill();
     // Catch light, up and inboard of the pupil.
     g.fillStyle = 'rgba(255,255,255,0.85)';
     g.beginPath();
-    g.ellipse(cx - sign * irisR * w * 0.42, iy - MV(0.0026) * h, irisR * w * 0.3, MV(0.0018) * h, 0, 0, Math.PI * 2);
+    g.ellipse(cx - sign * irisR * w * 0.42, iy - MV(0.003) * h, irisR * w * 0.3, MV(0.002) * h, 0, 0, Math.PI * 2);
     g.fill();
     g.restore();
 
@@ -450,14 +454,17 @@ export function makeFaceMap(size: number, aniso: number): THREE.Texture {
   // Lips: a warm mass first, then the dark seam, then a lit lower lip. Painting
   // the seam alone gives the "line drawn on a ball" look. All of it has to be
   // strong enough to survive three mip levels, or the lower face goes blank.
-  soft(0.25, mouthV + MV(0.0035), MU(0.019), MV(0.0035), 'rgba(158,78,66,ALPHA)', 0.6);
-  soft(0.25, mouthV - MV(0.004), MU(0.02), MV(0.004), 'rgba(198,116,96,ALPHA)', 0.62);
-  g.strokeStyle = 'rgba(72,28,24,1)';
-  g.lineWidth = Math.max(2, MV(0.0022) * h);
+  // 44 mm wide rather than 38, and the seam a third heavier. The mouth is the
+  // second-strongest shape in a face after the eyes, and at 512 texels across a
+  // 2 mm seam is a single pixel that the mip chain eats immediately.
+  soft(0.25, mouthV + MV(0.0038), MU(0.022), MV(0.004), 'rgba(158,78,66,ALPHA)', 0.66);
+  soft(0.25, mouthV - MV(0.0044), MU(0.023), MV(0.0045), 'rgba(198,116,96,ALPHA)', 0.68);
+  g.strokeStyle = 'rgba(66,25,21,1)';
+  g.lineWidth = Math.max(2.5, MV(0.003) * h);
   g.lineCap = 'round';
   g.beginPath();
-  g.moveTo(X(0.25 - MU(0.019)), Y(mouthV + MV(0.0008)));
-  g.quadraticCurveTo(X(0.25), Y(mouthV - MV(0.0025)), X(0.25 + MU(0.019)), Y(mouthV + MV(0.0008)));
+  g.moveTo(X(0.25 - MU(0.022)), Y(mouthV + MV(0.001)));
+  g.quadraticCurveTo(X(0.25), Y(mouthV - MV(0.003)), X(0.25 + MU(0.022)), Y(mouthV + MV(0.001)));
   g.stroke();
   // Cupid's bow highlight and the shadow under the lower lip.
   soft(0.25, mouthV + MV(0.0065), MU(0.011), MV(0.002), 'rgba(224,168,140,ALPHA)', 0.3);

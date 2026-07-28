@@ -17,7 +17,7 @@ import { VerletCloth } from '../flag/VerletCloth';
 /** Chest-bone local. Sits *on* the wrapped scarf at the back left of the neck —
  *  a knot floating a few centimetres off the wool is instantly readable as a
  *  detached sheet, so this is fitted to the wrap radius in mesh.ts. */
-const KNOT_LOCAL = new THREE.Vector3(0.055, 0.055, -0.09);
+const KNOT_LOCAL = new THREE.Vector3(0.05, 0.048, -0.082);
 
 export class ScarfTail {
   readonly object: THREE.Mesh;
@@ -33,11 +33,15 @@ export class ScarfTail {
     // Enough columns to actually curl: a 2-wide strip can only ever be a flat
     // sheet, which is what made the tail read as a plastic bag rather than wool.
     const cols = lowTier ? 1 : 3;
-    const rows = lowTier ? 4 : 6;
+    // 0.10 x 0.23 rather than 0.07 x 0.20. At the old aspect the tail rendered as
+    // a narrow grey sliver beside his back, and a sliver at gameplay distance
+    // reads as a stray polygon rather than as the end of a muffler; it needs
+    // enough width that its shape is legible and enough length to drape.
+    const rows = lowTier ? 5 : 7;
     this.cloth = new VerletCloth({
       cols,
       rows,
-      spacingX: 0.07 / cols,
+      spacingX: 0.1 / cols,
       spacingY: 0.033,
       iterations: lowTier ? 3 : 5,
       stretch: 0.94,
@@ -110,7 +114,13 @@ export class ScarfTail {
     const cloth = this.cloth;
     cloth.clearForces();
     const gust = 1 + 0.45 * this.noise.noise2D(this.simTime * 0.9, 4.1);
-    const mag = (1.9 + 5.4 * windStrength) * gust;
+    // Wool is heavy. At (1.9 + 5.4w) the tail stood almost straight out from his
+    // back as a flat plate, which reads as a detached sheet of card rather than a
+    // muffler; it needs to trail and sag so the eye connects it to the wrap.
+    // Weaker still. Any steady wind lifted the tail clear of his back, and a
+    // strip with daylight between it and the body is read as detached geometry
+    // no matter how well it is shaded. It should lift and trail, not fly.
+    const mag = (0.62 + 1.5 * windStrength) * gust;
     for (let v = 0; v < cloth.count; v++) {
       if (cloth.pinned[v]) continue;
       const o = v * 3;

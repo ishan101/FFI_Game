@@ -46,27 +46,33 @@ import { buildCharacterTextures, type CharacterTextureSet } from './textures';
  */
 
 /* ---- palette ---- */
-const NAVY = 0x212d42;
-const NAVY_MID = 0x27334c;
-const NAVY_DARK = 0x161f2e;
-const SAFFRON = 0xb4671f;
-const SAFFRON_DARK = 0x8a4a15;
+// Values are deliberately a couple of stops lighter than a real expedition
+// jacket. Against sunlit snow the eye adapts to the snow, and anything under
+// about 18% reflectance collapses to one black shape: at 20 m the previous
+// navy/near-black palette turned the whole boy into a silhouette with no
+// readable garment at all. Lifting the mid-tones is what lets the panelling,
+// the yoke and the arm/torso separation survive to gameplay distance.
+const NAVY = 0x33425e;
+const NAVY_MID = 0x3d4e6d;
+const NAVY_DARK = 0x1f2a3d;
+const SAFFRON = 0xc6721d;
+const SAFFRON_DARK = 0x93511a;
 const PIPING = 0xcbc3b4;
 const GREEN = 0x2c6b45;
 const ZIP = 0x555c66;
 const FROST = 0xe4ebf2;
 
-const TROUSER = 0x363b44;
-const TROUSER_LIGHT = 0x41474f;
-const TROUSER_DARK = 0x22262c;
+const TROUSER = 0x474e5b;
+const TROUSER_LIGHT = 0x555e6c;
+const TROUSER_DARK = 0x2d323b;
 
-const BOOT = 0x543c2b;
-const BOOT_DARK = 0x36261b;
-const SOLE = 0x1e1c1a;
-const GLOVE = 0x66452f;
+const BOOT = 0x64492f;
+const BOOT_DARK = 0x412e1f;
+const SOLE = 0x27241f;
+const GLOVE = 0x7a5539;
 
-const CAP = 0xb4661f;
-const CAP_RIB = 0x9c5518;
+const CAP = 0xcf7519;
+const CAP_RIB = 0xa55a18;
 const CAP_BAND = 0xc9bda9;
 const CREAM = 0xded5c6;
 
@@ -239,7 +245,11 @@ export function buildCharacterMeshes(
   });
 
   const jacketMat = fabric(tex.quilt.normalMap, tex.quilt.roughnessMap, 1.5, 0.42, 0xc6cedb);
-  const knitMat = fabric(tex.knit.normalMap, tex.knit.roughnessMap, 1.7, 0.66, 0xffffff);
+  // Sheen dropped from 0.66/white to 0.34/warm. A strong white sheen lobe under
+  // a blue sky is a broadband desaturator: it turned the rust cap into a grey-
+  // mauve bowl in capture, which cost the silhouette its only warm accent. Wool
+  // does have a sheen, but it is weak and it takes the fibre's own colour.
+  const knitMat = fabric(tex.knit.normalMap, tex.knit.roughnessMap, 1.7, 0.34, 0xffe2c4);
   const trouserMat = fabric(tex.twill.normalMap, tex.twill.roughnessMap, 1.1, 0.24, 0x9aa2ad);
   const leatherMat = new THREE.MeshStandardMaterial({
     vertexColors: true,
@@ -309,7 +319,9 @@ export function buildCharacterMeshes(
     k += 0.026 * smoothstep(0.027, 0.006, dm) * bell(y, 1.2525, 0.012); // upper lip
     k -= 0.02 * smoothstep(0.03, 0.008, dm) * bell(y, 1.2355, 0.009); // sublabial
     k += 0.058 * smoothstep(0.026, 0.005, dm) * bell(y, 1.2255, 0.018); // chin
-    k -= 0.05 * band(dm, 0.04, 0.088, 0.016) * bell(y, 1.236, 0.021); // jaw taper
+    // Jaw taper eased from 0.05: a child's mandible is short and comparatively
+    // WIDE, and the stronger taper pinched the lower face into an adult wedge.
+    k -= 0.034 * band(dm, 0.04, 0.088, 0.016) * bell(y, 1.238, 0.023); // jaw taper
     k += 0.024 * smoothstep(0.04, 0.006, back) * bell(y, 1.348, 0.042); // occiput
     return k;
   };
@@ -322,7 +334,11 @@ export function buildCharacterMeshes(
     // The socket AO is deliberately strong. At 20 m the eyes are three pixels
     // and what survives is a dark mass under the brow; without it the whole
     // upper face averages to one flat tone.
-    ao *= 1 - 0.3 * band(dm, 0.005, 0.04, 0.01) * bell(y, 1.3115, 0.011);
+    // Trimmed from 0.30: with the socket AO, the painted socket pigment, the
+    // lash line, the brow and the fringe all stacking up, the whole eye band
+    // fused into one dark mass at full-figure distance — he looked like he was
+    // wearing sunglasses. The eyes need a dark *anchor*, not a dark region.
+    ao *= 1 - 0.21 * band(dm, 0.005, 0.04, 0.01) * bell(y, 1.3115, 0.011);
     ao *= 1 - 0.13 * band(dm, 0.024, 0.062, 0.014) * bell(y, 1.2885, 0.013); // under cheekbone
     ao *= 1 - 0.15 * smoothstep(1.236, 1.208, y); // under the jaw
     ao *= 1 - 0.11 * smoothstep(0.07, 0.16, dm) * smoothstep(1.29, 1.24, y); // jaw sides
@@ -342,10 +358,14 @@ export function buildCharacterMeshes(
   const neckTopW: W = w(['head', 0.55], ['neck', 0.45]);
   skinB.addTube(
     [
-      { y: 1.098, rx: 0.046, rz: 0.048, v: 0.75, w: neckW, color: SKIN_TINT },
-      { y: 1.152, rx: 0.043, rz: 0.045, v: 0.76, w: neckW, color: SKIN_TINT },
-      { y: 1.196, rx: 0.045, rz: 0.048, v: 0.77, w: neckTopW, color: SKIN_TINT },
-      { y: 1.216, rx: 0.05, rz: 0.054, v: 0.78, w: neckTopW, color: SKIN_TINT },
+      // A child's neck is SHORT and thick relative to the head. At rx 0.043 the
+      // close-up read as a long thin stalk with the head balanced on it, which
+      // is an adolescent/adult cue; +5 mm of radius and a taller scarf wrap
+      // (below) together take about a third off the apparent neck length.
+      { y: 1.098, rx: 0.051, rz: 0.053, v: 0.75, w: neckW, color: SKIN_TINT },
+      { y: 1.152, rx: 0.048, rz: 0.05, v: 0.76, w: neckW, color: SKIN_TINT },
+      { y: 1.196, rx: 0.049, rz: 0.052, v: 0.77, w: neckTopW, color: SKIN_TINT },
+      { y: 1.216, rx: 0.053, rz: 0.057, v: 0.78, w: neckTopW, color: SKIN_TINT },
     ],
     {
       segments: segSmall,
@@ -453,10 +473,14 @@ export function buildCharacterMeshes(
     // surface on him it picks up a real specular catch-light.
     // 10 mm across: a child's iris is nearly adult-sized on a much smaller face,
     // and that is most of what makes a child's eyes read as large.
+    // 12.4 mm iris, 5.6 mm pupil. The previous 10 mm/4.4 mm bead was
+    // anatomically defensible but read as a bead: on a 0.168 m head an iris has
+    // to be near adult size for the eyes to look like a child's, and the pupil
+    // has to be big enough to still be a dark dot after three mip levels.
     addBlob(
       eyeB,
       [side * FACE.eyeX, FACE.eyeY, socketZ - 0.001],
-      [0.005, 0.005, 0.0032],
+      [0.0062, 0.0062, 0.0037],
       HEAD,
       IRIS,
       undefined,
@@ -466,8 +490,8 @@ export function buildCharacterMeshes(
     );
     addBlob(
       eyeB,
-      [side * FACE.eyeX, FACE.eyeY, socketZ + 0.0018],
-      [0.0022, 0.0022, 0.0014],
+      [side * FACE.eyeX, FACE.eyeY, socketZ + 0.0021],
+      [0.0028, 0.0028, 0.0017],
       HEAD,
       PUPIL,
       undefined,
@@ -522,8 +546,10 @@ export function buildCharacterMeshes(
   // Solid fringe backing from the cap band down to just above the brow (1.3295),
   // leaving a centimetre of forehead. A fringe that reaches the brows merges
   // with the eyes into one dark horizontal mass and the whole face is lost.
+  // Backing follows the tufts down so there is mass *behind* the ragged edge
+  // rather than a gap between the fringe blobs and the cap brim.
   hairB.addTube(
-    [hairShell(1.342, 0.005), hairShell(1.351, 0.006), hairShell(1.36, 0.006)],
+    [hairShell(1.339, 0.005), hairShell(1.349, 0.006), hairShell(1.36, 0.006)],
     {
       segments: segHead,
       displace: (u) => lerp(0.88, 1, smoothstep(0.22, 0.13, Math.abs(front(u)))),
@@ -533,14 +559,20 @@ export function buildCharacterMeshes(
   // Tufts: wide, flat and heavily overlapping. Round blobs at this scale read as
   // a string of beads; what makes hair read as hair is a soft ragged BOTTOM edge
   // on an otherwise continuous mass.
-  const tufts = lo ? 7 : 11;
+  const tufts = lo ? 7 : 13;
   for (let i = 0; i < tufts; i++) {
     const f = i / (tufts - 1);
-    const du = lerp(-0.17, 0.17, f);
+    const du = lerp(-0.18, 0.18, f);
     const a = Math.PI * 2 * du;
     const j = wob(f, 2.7, 0.9) * 0.6 + wob(f, 5.3, 2.4) * 0.4;
     const sy = lerp(0.0055, 0.0085, j);
-    const bottom = lerp(1.3345, 1.3425, wob(f, 3.4, 1.7));
+    // The bottom edge is RAGGED (a fringe with a constant hemline reads as a
+    // headband) but it must never reach the brow at 1.3295. Dropping it to the
+    // brow merged fringe + brow + lash into one dark horizontal mass, and at
+    // full-figure distance that mass reads as sunglasses — the single worst
+    // failure mode this face has. 7 mm of lit forehead between the lowest tuft
+    // and the brow is what keeps the eyes legible as eyes.
+    const bottom = lerp(1.3365, 1.346, wob(f, 3.4, 1.7) * 0.7 + wob(f, 7.1, 0.3) * 0.3);
     const rx = skullRx(bottom) + 0.004;
     const rz = skullRz(bottom) + 0.004;
     addBlob(
@@ -583,12 +615,16 @@ export function buildCharacterMeshes(
   // are the difference between "a face" and "a pale smear". Painted ones blur
   // away with the mip chain; geometry does not.
   for (const side of [1, -1] as const) {
+    // Brow and lash line: shorter, thinner and a warmer brown than before. They
+    // still have to survive the mip chain, but a 49 mm brow on a 168 mm head was
+    // both too long and too heavy — stacked with the lash line it produced a
+    // continuous dark band right across the eyes.
     addBlob(
       hairB,
-      [side * 0.0285, FACE.browY, socketZ - 0.0035],
-      [0.0245, 0.0048, 0.009],
+      [side * 0.0275, FACE.browY, socketZ - 0.0035],
+      [0.021, 0.0042, 0.0085],
       HEAD,
-      mixHex(HAIR, 0x3a2a1a, 0.4),
+      mixHex(HAIR, 0x4a3520, 0.55),
       undefined,
       [0, side * -0.12, side * -0.14],
       1,
@@ -596,10 +632,10 @@ export function buildCharacterMeshes(
     );
     addBlob(
       hairB,
-      [side * FACE.eyeX, 1.3155, socketZ - 0.0008],
-      [0.0198, 0.0028, 0.0055],
+      [side * FACE.eyeX, 1.3165, socketZ - 0.0008],
+      [0.0176, 0.0024, 0.0052],
       HEAD,
-      HAIR,
+      mixHex(HAIR, 0x3a2a1a, 0.3),
       undefined,
       [0.18, 0, side * -0.08],
       1,
@@ -622,7 +658,13 @@ export function buildCharacterMeshes(
    * revision put the colour break at a near-constant height and it read as a
    * painted stripe across his chest.
    */
-  const yokeY = (u: number): number => 1.086 - 0.33 * midline(u);
+  // Dropped from 1.086 to 1.038 at the centre front. At 1.086 the yoke was
+  // almost entirely hidden behind the scarf wrap, so from any gameplay camera he
+  // was a uniformly navy figure and the one warm accent in the costume did no
+  // work at all. At 1.038 the saffron covers both shoulder caps and the upper
+  // chest below the wool, dives to the underarm at the sides, and is still a
+  // raglan seam rather than a stripe.
+  const yokeY = (u: number): number => 1.044 - 0.38 * midline(u);
 
   const HEM_TOP = 0.704;
   const HEM_BOTTOM = 0.666;
@@ -744,12 +786,16 @@ export function buildCharacterMeshes(
   );
 
   // Collar: navy outside, fleece-lined lip that folds over at the top.
+  // Collar lowered and narrowed so it sits INSIDE the scarf wrap. It used to top
+  // out at 1.204 with the scarf ending at 1.194, which put a hard navy ring
+  // around his jaw above the wool — a scarf goes over a collar, never under it.
+  // Now only the cream fleece lip shows above the wrap, as a soft edge.
   jacketB.addTube(
     [
-      { y: 1.1, rx: 0.072, rz: 0.068, w: w(['chest', 0.6], ['neck', 0.4]), color: NAVY_DARK },
-      { y: 1.146, rx: 0.069, rz: 0.066, w: w(['neck', 0.9], ['chest', 0.1]), color: NAVY_DARK },
-      { y: 1.188, rx: 0.072, rz: 0.07, w: w(['neck', 0.8], ['head', 0.2]), color: NAVY },
-      { y: 1.204, rx: 0.068, rz: 0.066, w: w(['neck', 0.7], ['head', 0.3]), color: CREAM },
+      { y: 1.086, rx: 0.072, rz: 0.068, w: w(['chest', 0.6], ['neck', 0.4]), color: NAVY_DARK },
+      { y: 1.126, rx: 0.068, rz: 0.065, w: w(['neck', 0.9], ['chest', 0.1]), color: NAVY_DARK },
+      { y: 1.16, rx: 0.066, rz: 0.064, w: w(['neck', 0.85], ['head', 0.15]), color: NAVY },
+      { y: 1.176, rx: 0.061, rz: 0.06, w: w(['neck', 0.75], ['head', 0.25]), color: CREAM },
     ],
     {
       segments: segTorso,
@@ -816,10 +862,13 @@ export function buildCharacterMeshes(
         tint: (u, t) => {
           const inner = dInner(u);
           // The yoke wraps onto the shoulder cap, then a piping seam, then navy.
-          if (t < 0.115) {
+          // Yoke carried further down the sleeve (to ~y 1.05) so the shoulder
+          // cap reads as one saffron mass with the torso yoke instead of a thin
+          // orange rim that disappears past a few metres.
+          if (t < 0.215) {
             return mixHex(SAFFRON, SAFFRON_DARK, 0.2 + 0.55 * smoothstep(0.3, 0.05, inner));
           }
-          if (t < 0.15) return mixHex(PIPING, NAVY_DARK, 0.3);
+          if (t < 0.25) return mixHex(PIPING, NAVY_DARK, 0.3);
           // Cuff: a knitted storm cuff with a single green tab.
           if (t > 0.87) return t > 0.93 ? GREEN : NAVY_DARK;
           // Elbow reinforcement patch, a garment shape rather than a ring.
@@ -861,18 +910,25 @@ export function buildCharacterMeshes(
     w: HEAD,
     color,
   });
+  // The brim comes down to 1.342, i.e. 12 mm above the brow ridge. The previous
+  // brim at 1.350 left a 15 mm strip of *solid* fringe between the wool and the
+  // forehead, and a constant-height dark strip across a forehead does not read
+  // as hair — it reads as a headband, which is exactly how it looked in the
+  // capture. Lower brim + a scalloped fringe edge (below) turns the same pixels
+  // into hair escaping from under a hat.
   knitB.addTube(
     [
-      capRing(1.35, 0.011, CAP_BAND),
-      capRing(1.359, 0.018, CAP_BAND),
-      capRing(1.371, 0.019, CAP_BAND),
-      capRing(1.381, 0.015, CAP),
-      capRing(1.392, 0.013, CAP),
-      capRing(1.402, 0.012, CAP),
-      { y: 1.414, rx: 0.05, rz: 0.056, w: HEAD, color: CAP },
-      { y: 1.424, rx: 0.038, rz: 0.042, w: HEAD, color: CAP },
-      { y: 1.433, rx: 0.024, rz: 0.026, w: HEAD, color: CAP },
-      { y: 1.44, rx: 0.011, rz: 0.012, w: HEAD, color: CAP },
+      capRing(1.348, 0.011, CAP_BAND),
+      capRing(1.356, 0.018, CAP_BAND),
+      capRing(1.366, 0.019, CAP_BAND),
+      capRing(1.376, 0.016, CAP),
+      capRing(1.385, 0.014, CAP),
+      capRing(1.397, 0.013, CAP),
+      capRing(1.407, 0.012, CAP),
+      { y: 1.418, rx: 0.05, rz: 0.056, w: HEAD, color: CAP },
+      { y: 1.428, rx: 0.038, rz: 0.042, w: HEAD, color: CAP },
+      { y: 1.437, rx: 0.024, rz: 0.026, w: HEAD, color: CAP },
+      { y: 1.444, rx: 0.011, rz: 0.012, w: HEAD, color: CAP },
     ],
     {
       segments: segHead,
@@ -889,26 +945,40 @@ export function buildCharacterMeshes(
         // contrast colour: mixing cream against rust made the band read as a
         // row of teeth.
         let c = mixHex(base, mixHex(base, CAP_RIB, 0.5), (1 - rib) * 0.32);
-        if (t > 0.5) {
-          c = mixHex(c, FROST, 0.34 * smoothstep(0.5, 0.95, t) * (0.4 + 0.6 * wob(u, 7, 0.4)));
+        // Frost on the crown, but kept light: at 0.34 it desaturated the rust
+        // wool into a flat pink-grey and the cap lost the one warm accent in
+        // his silhouette.
+        // Frost is a *rim* accent, not a wash. At 0.19 across the whole crown
+        // the rust wool desaturated to a grey-mauve bowl in capture, and the cap
+        // is the only warm mass in his silhouette; it has to stay rust.
+        if (t > 0.62) {
+          c = mixHex(c, FROST, 0.1 * smoothstep(0.62, 0.98, t) * (0.35 + 0.65 * wob(u, 7, 0.4)));
         }
         return c;
       },
       shade: (_u, t) => 0.85 + 0.15 * smoothstep(0.0, 0.35, t),
     },
   );
-  addBlob(knitB, [0, 1.451, 0], [0.03, 0.029, 0.03], HEAD, mixHex(CAP_BAND, FROST, 0.32));
+  addBlob(knitB, [0, 1.455, 0], [0.03, 0.029, 0.03], HEAD, mixHex(CAP_BAND, FROST, 0.32));
 
   // Scarf wrapped twice around the neck, tucked into the jacket. The flapping
   // tail is a separate cloth strip driven by the wind (see CharacterSystem).
+  // The wrap used to reach y = 1.194 at rx 0.078 — above the chin (1.206) and
+  // wider than the skull at that height. It read as a clown ruff and, worse, it
+  // hid the jaw, so the head looked shrunken and stuck on a cone. It now tops
+  // out at 1.166, below the jawline, which leaves the chin, the jaw and the
+  // jacket collar all visible. That is the shape that makes the head read as a
+  // head sitting on a neck.
   knitB.addTube(
     [
-      { y: 1.046, rx: 0.096, rz: 0.09, w: w(['chest', 0.7], ['neck', 0.3]), color: CREAM },
-      { y: 1.086, rx: 0.102, rz: 0.096, w: w(['chest', 0.4], ['neck', 0.6]), color: CREAM },
-      { y: 1.118, rx: 0.104, rz: 0.098, w: w(['neck', 0.9], ['chest', 0.1]), color: CREAM },
-      { y: 1.146, rx: 0.098, rz: 0.093, w: w(['neck', 1]), color: mixHex(CREAM, GREEN, 0.5) },
-      { y: 1.172, rx: 0.088, rz: 0.084, w: w(['neck', 1]), color: CREAM },
-      { y: 1.194, rx: 0.078, rz: 0.075, w: w(['neck', 0.7], ['head', 0.3]), color: CREAM },
+      { y: 1.038, rx: 0.09, rz: 0.085, w: w(['chest', 0.75], ['neck', 0.25]), color: CREAM },
+      { y: 1.07, rx: 0.096, rz: 0.091, w: w(['chest', 0.45], ['neck', 0.55]), color: CREAM },
+      { y: 1.1, rx: 0.097, rz: 0.092, w: w(['neck', 0.85], ['chest', 0.15]), color: CREAM },
+      { y: 1.126, rx: 0.091, rz: 0.087, w: w(['neck', 1]), color: mixHex(CREAM, GREEN, 0.5) },
+      { y: 1.152, rx: 0.079, rz: 0.076, w: w(['neck', 1]), color: CREAM },
+      // Tops out 24 mm under the chin (1.206): high enough that the neck reads
+      // as a child's short neck, low enough that the jawline is still free.
+      { y: 1.182, rx: 0.066, rz: 0.064, w: w(['neck', 0.85], ['head', 0.15]), color: CREAM },
     ],
     {
       segments: segTorso,
@@ -1091,8 +1161,8 @@ export function buildCharacterMeshes(
     const hx = side * 0.178;
     addBlob(
       leatherB,
-      [hx, 0.632, 0.008],
-      [0.035, 0.048, 0.041],
+      [hx, 0.634, 0.008],
+      [0.033, 0.045, 0.038],
       w(['hand' + s, 1]),
       GLOVE,
       undefined,
@@ -1103,17 +1173,32 @@ export function buildCharacterMeshes(
     addBlob(
       leatherB,
       [hx, 0.612, 0.014],
-      [0.032, 0.026, 0.035],
+      [0.03, 0.027, 0.034],
       w(['hand' + s, 1]),
-      mixHex(GLOVE, BOOT_DARK, 0.3),
+      mixHex(GLOVE, BOOT_DARK, 0.28),
       undefined,
       undefined,
-      0.8,
+      0.82,
+    );
+    // TAPERED TIP. Three stacked ellipsoids of similar size are a ball however
+    // they are shaded — the free hand read as a dark lump hanging off the cuff.
+    // A mitten narrows to a rounded, slightly forward-curled end, and that
+    // taper is the entire difference between "hand" and "blob".
+    addBlob(
+      leatherB,
+      [hx, 0.5945, 0.019],
+      [0.023, 0.017, 0.028],
+      w(['hand' + s, 1]),
+      mixHex(GLOVE, BOOT_DARK, 0.42),
+      undefined,
+      [0.34, 0, 0],
+      0.74,
+      sphereFine,
     );
     addBlob(
       leatherB,
-      [side * 0.153, 0.646, 0.028],
-      [0.015, 0.03, 0.019],
+      [side * 0.152, 0.6455, 0.029],
+      [0.016, 0.031, 0.02],
       w(['hand' + s, 1]),
       GLOVE,
       undefined,

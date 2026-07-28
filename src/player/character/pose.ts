@@ -155,8 +155,14 @@ function base(o: Float32Array, i: PoseInput): void {
   o[CH.chestRX] = 0.02;
   o[CH.neckRX] = -0.03;
   o[CH.headRX] = -0.02;
-  o[CH.aLabduct] = 0.1;
-  o[CH.aRabduct] = 0.1;
+  // 0.16 rad of standing abduction, up from 0.10. The rig holds the arm chain
+  // close in to the ribcage (which is what stopped the free arm being swallowed
+  // by the jacket), and the cost of that is that a dead-vertical arm has almost
+  // no gap to its own flank. A real relaxed arm is not vertical; this is the
+  // ~9 degrees that keeps a sliver of background between sleeve and body at
+  // gameplay distance, which is what makes the second arm readable.
+  o[CH.aLabduct] = 0.185;
+  o[CH.aRabduct] = 0.185;
   o[CH.aLelbow] = 0.3;
   o[CH.aRelbow] = 0.3;
   o[CH.lLknee] = 0.05;
@@ -209,9 +215,10 @@ function idle(o: Float32Array, i: PoseInput): void {
   o[CH.neckRY] += 0.05 * s2;
   o[CH.pelvisY] -= 0.006 * (0.5 + 0.5 * s);
 
-  // Hands drawn in towards the body for warmth.
+  // Hand drawn in towards the body for warmth — but the arm stays off the flank,
+  // otherwise the idle pose is the one pose where he loses an arm again.
   o[CH.aLelbow] += 0.35;
-  o[CH.aLabduct] -= 0.02;
+  o[CH.aLabduct] += 0.03;
   o[CH.footSplay] = 0.11;
 }
 
