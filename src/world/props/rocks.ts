@@ -165,14 +165,18 @@ export function buildRockShapes(tier: QualityTier): RockShape[] {
   const hi = tier === 'mobile' ? 0 : 1;
 
   // 1. Blocky glacial boulder: the workhorse, roughly as wide as it is deep.
+  //    Bedding depth and joint bite are both up from the first pass: at
+  //    bandDepth 0.055 / bite 0.1-0.26 the silhouette resolved to a smooth egg
+  //    once the material was bright enough to actually see, and an egg does not
+  //    read as stone however good the surface is.
   const boulder = rockMass({
     detail: 2 + hi,
     squash: [1, 0.74, 0.92],
     bands: 3.4,
-    bandDepth: 0.055,
+    bandDepth: 0.095,
     joints: 6,
-    jointBite: [0.1, 0.26],
-    rough: 0.15,
+    jointBite: [0.17, 0.36],
+    rough: 0.2,
     seed: 7714,
   });
 

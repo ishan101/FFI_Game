@@ -63,6 +63,15 @@ export function terrainLevelSpecs(q: QualitySettings): TerrainLevelSpec[] {
   // Ring 0 half-width scales with the quality's segment budget: higher tiers get
   // a *wider* band of full detail rather than a pointlessly denser one (the
   // height field has no features below ~3 units, so sub-unit cells buy nothing).
+  //
+  // Tried and rejected: pushing this floor out past CORRIDOR_WILD (96) so the
+  // ring-0/ring-1 seam would land on the coarse flanks rather than in the middle
+  // of the dramatic wall band. It cost +186k triangles on the high tier (625k ->
+  // 811k for the whole frame, a 30% increase) and, because the wall is steeper at
+  // x = 104 than at x = 64, the ring-1 undershoot there exceeded the skirt depth
+  // and opened a see-through crack — a strictly worse artefact than the one it
+  // was fixing. The seam is instead handled by the skirt depth and skirt normals
+  // below, which are free.
   const halfX0 = Math.max(48, Math.round(q.terrainSegments * 0.25));
   // Always at least 4 rings: with 3 the horizon ends at ~1000 units, which is
   // still inside the fog's visible range and shows as a hard edge against the sky.
@@ -89,8 +98,13 @@ export function terrainLevelSpecs(q: QualitySettings): TerrainLevelSpec[] {
       cellZ,
       hole: prev,
       // Deep enough to hide the worst inter-ring deviation, which scales with the
-      // coarse cell size.
-      skirt: 2 + cellZ * 1.5,
+      // cell size of the COARSER ring across the boundary — that is RING_CELL_SCALE
+      // times this ring's cell, not this ring's cell. 2 + 1.5x undershot badly on
+      // the steep valley walls, where a 4x coarser sample can miss a rib by more
+      // than 10 units and the curtain then fails to reach the neighbouring
+      // surface at all: the seam becomes a see-through crack with sky behind it.
+      // Extra depth is free — the curtain has the same two triangles either way.
+      skirt: 4 + cellZ * 5,
       chunkZ: i === 0 ? 110 : Math.max(200, hz * 0.5),
       castShadow: i <= 1,
       lod: i,
@@ -231,14 +245,36 @@ function addSkirts(
   const seamMinZ = startRow !== 0;
   const seamMaxZ = startRow + rows - 1 !== lastRow;
 
-  const curtain = (a: number, c: number): void => {
+  /**
+   * `ox`/`oz` point horizontally towards the open side of the edge — the side
+   * where the neighbouring quad is missing, i.e. the direction the curtain is
+   * actually seen from.
+   *
+   * The normal matters far more than it looks. It used to be a hard-coded
+   * (0, 0.4, 0), which normalises to straight up and therefore told the snow
+   * shader that this dead-vertical curtain was dead-flat ground. All of the
+   * shader's snow detail is projected top-down from world XZ, and that projection
+   * is degenerate on a vertical face: it smeared into hard corrugated vertical
+   * stripes, which is what the exposed ring-0 seam was rendering as in both
+   * shipped shots — a band of what looked like ribbed sheet metal a few dozen
+   * metres from the camera.
+   *
+   * The true normal for a vertical curtain is horizontal, and a horizontal normal
+   * drives the shader's projection-validity fade to zero, so the curtain resolves
+   * to clean untextured snow and reads as a wind-slab face. Tilted 0.35 up so it
+   * still catches some sun and sky rather than going flat blue.
+   *
+   * (Inheriting the parent surface vertex's normal was tried first and does not
+   * work: on a ridge crest the parent normal is near-vertical, so the curtain
+   * takes the full degenerate projection again and the stripes come straight back.)
+   */
+  const curtain = (a: number, c: number, ox: number, oz: number): void => {
     if (a < 0 || c < 0) return;
     const base = b.pos.length / 3;
+    const inv = 1 / Math.hypot(ox, 0.35, oz);
     for (const v of [a, c]) {
       b.pos.push(b.pos[v * 3], b.pos[v * 3 + 1] - skirt, b.pos[v * 3 + 2]);
-      // Face mostly upward: the curtain is only ever seen as a sliver of colour
-      // filling a crack, so it just needs to be lit plausibly, not correctly.
-      b.nrm.push(0, 0.4, 0);
+      b.nrm.push(ox * inv, 0.35 * inv, oz * inv);
     }
     b.idx.push(a, base, c, c, base, base + 1);
     b.idx.push(c, base, a, base + 1, base, c);
@@ -248,13 +284,18 @@ function addSkirts(
   for (let j = 0; j < rows; j++) {
     if ((j === 0 && seamMinZ) || (j === rows - 1 && seamMaxZ)) continue;
     for (let i = 0; i < nx - 1; i++) {
-      if (quadExists(i, j - 1) !== quadExists(i, j)) curtain(vAt(i, j), vAt(i + 1, j));
+      const lo = quadExists(i, j - 1);
+      const hi = quadExists(i, j);
+      // Open towards +z when the quad on the +z side is the missing one.
+      if (lo !== hi) curtain(vAt(i, j), vAt(i + 1, j), 0, lo ? 1 : -1);
     }
   }
   // Vertical edges (constant i): shared by quad(i-1, j) and quad(i, j).
   for (let i = 0; i < nx; i++) {
     for (let j = 0; j < rows - 1; j++) {
-      if (quadExists(i - 1, j) !== quadExists(i, j)) curtain(vAt(i, j), vAt(i, j + 1));
+      const lo = quadExists(i - 1, j);
+      const hi = quadExists(i, j);
+      if (lo !== hi) curtain(vAt(i, j), vAt(i, j + 1), lo ? 1 : -1, 0);
     }
   }
 }

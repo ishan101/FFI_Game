@@ -114,16 +114,25 @@ export class PropsSystem implements System {
       parallax: false,
       rockThreshold: 0.13,
       rockWidth: 0.2,
-      // ≈ 3.3 m per rock tile (the terrain uses 13 m). A prop is one or two
-      // metres across, so it needs a much tighter tile or a single boulder gets
-      // less than half a bedding band across its whole face.
-      rockTile: 0.3,
-      rockNormalStrength: 1.35,
+      // ≈ 5.5 m per rock tile (the terrain uses 13 m). The rocks here run 3-20 m
+      // across, and at the previous 3.3 m tile the texture's eight bedding bands
+      // landed at ~40 cm — two screen pixels on a mid-distance boulder, i.e.
+      // stripe noise rather than strata. 5.5 m puts a band at ~70 cm.
+      rockTile: 0.18,
+      // 1.35 was over-driving the relief; with the crack field no longer
+      // dominating the normal map the bedding reads at unit strength.
+      rockNormalStrength: 1.0,
+      // Props are the rocks the player walks past, so they carry the most snow:
+      // every bedding ledge and every crevice of a boulder in a snowfield is
+      // packed with it. The geometric drape does the big caps; this does the
+      // filigree in between, and without it the boulders read as clean bare
+      // stone dropped onto a white world.
+      rockSnow: 0.72,
       ice: 0,
       sss: 0.3,
       roughness: 0.82,
-      fade: [22, 190],
-      scales: [1.1, 5.0, 26.0, 2.6],
+      fade: [22, 140],
+      scales: [1.1, 5.0, 26.0, 1.7],
     });
     // Pure snow: used for the geometric drapes, drifts, cornices and snow caps.
     const snowMat = createSnowMaterial(this.env, q, {
@@ -132,8 +141,8 @@ export class PropsSystem implements System {
       ice: 0.45,
       sss: 0.4,
       roughness: 0.8,
-      fade: [24, 220],
-      scales: [1.0, 4.5, 24.0, 2.4],
+      fade: [24, 150],
+      scales: [1.0, 4.5, 24.0, 1.55],
     });
     // Glacier ice: smoother, bluer, strongly wind-scoured.
     const iceMat = createSnowMaterial(this.env, q, {
@@ -146,8 +155,8 @@ export class PropsSystem implements System {
       albedo: 0xdcebf6,
       sss: 0.52,
       roughness: 0.44,
-      fade: [26, 240],
-      scales: [0.8, 3.4, 18.0, 2.0],
+      fade: [26, 160],
+      scales: [0.8, 3.4, 18.0, 1.35],
     });
     // Distant peaks: the detail scales are blown up by ~30x because these are
     // 300 m objects seen from 3 km, and the sparkle is off (it would alias).
@@ -157,11 +166,13 @@ export class PropsSystem implements System {
       rockThreshold: 0.52,
       rockWidth: 0.3,
       rockTile: 0.008,
+      // Horizon peaks are snow-plastered: bare rock only on the true walls.
+      rockSnow: 0.8,
       ice: 0,
       sss: 0.28,
       roughness: 0.85,
       fade: [900, 9000],
-      scales: [30, 140, 700, 90],
+      scales: [30, 140, 700, 60],
     });
 
     const woodTex = makeWoodTexture(tier === 'mobile' ? 128 : 256, q.anisotropy);
@@ -186,7 +197,10 @@ export class PropsSystem implements System {
     const foliageMat = new THREE.MeshStandardMaterial({
       map: foliageTex,
       alphaMap: foliageTex,
-      alphaTest: 0.42,
+      // 0.42 was too aggressive even for the near LOD: a bough card seen at 60 m
+      // is already 6-8 px tall and its mip-reduced coverage sits right on the
+      // threshold, so the outer third of every spray popped in and out.
+      alphaTest: 0.3,
       side: THREE.DoubleSide,
       // Alpha-tested cards must punch the same hole in the shadow map or the tree
       // casts a solid rectangle.
@@ -197,12 +211,34 @@ export class PropsSystem implements System {
     const billboardMat = new THREE.MeshStandardMaterial({
       map: billboardTex,
       alphaMap: billboardTex,
-      alphaTest: 0.5,
+      // FAR LOD ALPHA. A far card covers 2-4 screen pixels, so it is sampled from
+      // mip 5-6 where the ragged conifer silhouette has averaged down to ~0.2-0.35
+      // coverage almost everywhere. At alphaTest 0.5 that failed the test across
+      // the whole canopy and only the solid trunk column survived — the tree
+      // dissolved into a black vertical dash. 0.22 keeps the canopy; the texture
+      // now also pre-dilates its own coverage (see makeTreeBillboardTexture).
+      alphaTest: 0.22,
       side: THREE.DoubleSide,
       shadowSide: THREE.DoubleSide,
       roughness: 0.85,
       metalness: 0,
     });
+    // FAR LOD NORMALS. The crossed cards are vertical, so their geometric normals
+    // are horizontal: N·L against a sun 30° up is near zero for most of the set,
+    // and DoubleSide flips the normal on the back face so half of every card is
+    // lit from behind. Shading the far cards as if their surface faced the sky —
+    // the standard distant-vegetation cheat — makes a tree a stable, sunlit,
+    // snow-white blob from every direction instead of a flickering dark sliver.
+    // Done as a shader injection rather than by rewriting the geometry normals
+    // precisely because it has to survive the double-sided flip.
+    billboardMat.onBeforeCompile = (shader) => {
+      shader.fragmentShader = shader.fragmentShader.replace(
+        '#include <normal_fragment_maps>',
+        `#include <normal_fragment_maps>
+         vec3 farVegUp = normalize( ( viewMatrix * vec4( 0.0, 1.0, 0.0, 0.0 ) ).xyz );
+         normal = normalize( mix( normal, farVegUp, 0.82 ) );`,
+      );
+    };
     const prayerMat = new THREE.MeshStandardMaterial({
       map: flagTex,
       side: THREE.DoubleSide,

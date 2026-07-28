@@ -23,21 +23,43 @@ export function makeTreeBillboardTexture(size = 256): THREE.CanvasTexture {
   const rand = mulberry32(30517);
   const cx = size * 0.5;
 
-  // Trunk first, so foliage tiers overlap it.
-  g.fillStyle = '#2a2118';
+  // COLOUR NOTE. Everything below is authored in *sRGB display values*, because
+  // the texture is flagged SRGBColorSpace and decoded in hardware. The previous
+  // authoring painted needles #16301f / #1d3c26, which is 1-3% LINEAR
+  // reflectance — blacker than asphalt. No sun, no ambient and no exposure can
+  // rescue a 1% reflector, which is why these cards rendered as black specks and
+  // why the fault was misread as a lighting bug for two rounds.
+  //
+  // What a snow-laden conifer at 300-600 m through alpine haze actually is:
+  //   - MOSTLY SNOW. Every upward surface of every bough carries load; the dark
+  //     needle mass is only visible as the shaded underside of each tier.
+  //   - the needles themselves read desaturated blue-grey-green, ~#4a5f52 in
+  //     shadow to ~#6a7d70 where the sky reaches them (7-15% linear).
+  // Aerial perspective in PostFX then adds the distance haze on top; the texture
+  // must NOT pre-bake it or near billboards go milky.
+  const NEEDLE_DARK = '#4a5f52';
+  const NEEDLE_LIT = '#6a7d70';
+  const SNOW = 'rgba(238,245,252,0.95)';
+
+  // Trunk first, so foliage tiers overlap it. Frost-silvered bark, not tar.
+  g.fillStyle = '#575046';
   g.fillRect(cx - size * 0.016, size * 0.55, size * 0.032, size * 0.45);
 
   const tiers = 9;
   for (let t = tiers - 1; t >= 0; t--) {
     const f = t / (tiers - 1); // 0 = top
-    const y = size * (0.1 + f * 0.86);
+    // Jittered spacing and width. Evenly spaced tiers of equal width read as a
+    // ladder once the card is mip-blurred down to a few pixels, which is a
+    // different kind of wrong from a black speck but still wrong.
+    const y = size * (0.1 + f * 0.86) + (rand() - 0.5) * size * 0.035;
     // Conifer profile: narrow at the crown, widest two thirds down, tucked at
     // the very bottom where the lowest boughs are buried in snow.
-    const halfW = size * (0.045 + 0.33 * Math.pow(f, 0.85)) * (f > 0.9 ? 0.82 : 1);
-    const drop = size * (0.055 + 0.055 * f);
+    const halfW =
+      size * (0.045 + 0.33 * Math.pow(f, 0.85)) * (f > 0.9 ? 0.82 : 1) * (0.84 + rand() * 0.3);
+    const drop = size * (0.055 + 0.055 * f) * (0.85 + rand() * 0.3);
 
     // Needle mass: a ragged skirt, drawn as a polygon so the outline is spiky.
-    g.fillStyle = t % 2 === 0 ? '#16301f' : '#1d3c26';
+    g.fillStyle = t % 2 === 0 ? NEEDLE_DARK : NEEDLE_LIT;
     g.beginPath();
     g.moveTo(cx, y - drop * 0.8);
     for (let s = -1; s <= 1; s += 2) {
@@ -50,18 +72,45 @@ export function makeTreeBillboardTexture(size = 256): THREE.CanvasTexture {
     }
     g.closePath();
     g.fill();
+    // ALPHA DILATION. At 2-4 screen pixels a card is sampled from mip 5-6, where
+    // a ragged silhouette's coverage has been averaged down to well under the
+    // alphaTest threshold — the foliage vanishes and only the solid trunk column
+    // survives, which is exactly the "broken vertical dashes" artefact. Stroking
+    // the same path widens the opaque core by ~2% of the card on every edge, so
+    // the reduced mips keep enough coverage to survive the test.
+    g.lineWidth = size * 0.026;
+    g.lineJoin = 'round';
+    g.strokeStyle = g.fillStyle;
+    g.stroke();
 
-    // Snow load sitting on the upper surface of the tier.
-    g.fillStyle = 'rgba(240,247,255,0.93)';
+    // Snow load sitting on the upper surface of the tier. Two passes: a wide
+    // shelf covering most of the tier (this is what makes the tree read as WHITE
+    // at distance, which is what a laden conifer actually is) and a brighter
+    // crest on top of it.
+    g.fillStyle = SNOW;
     g.beginPath();
-    g.moveTo(cx - halfW * 0.9, y + drop * 0.12);
-    for (let k = -5; k <= 5; k++) {
-      const u = (k / 5) * halfW * 0.92;
-      g.lineTo(cx + u, y - drop * (0.34 - Math.abs(k) / 22) + (rand() - 0.5) * size * 0.012);
+    g.moveTo(cx - halfW * 0.99, y + drop * 0.3);
+    for (let k = -6; k <= 6; k++) {
+      const u = (k / 6) * halfW * 1.0;
+      g.lineTo(cx + u, y - drop * (0.4 - Math.abs(k) / 26) + (rand() - 0.5) * size * 0.012);
     }
-    g.lineTo(cx + halfW * 0.9, y + drop * 0.1);
+    g.lineTo(cx + halfW * 0.99, y + drop * 0.28);
     g.closePath();
     g.fill();
+    g.lineWidth = size * 0.02;
+    g.strokeStyle = SNOW;
+    g.stroke();
+
+    // Individual pillows of snow caught along the bough tips, so the white edge
+    // is lumpy rather than a clean sweep.
+    g.fillStyle = 'rgba(250,253,255,0.96)';
+    for (let k = 0; k < 7; k++) {
+      const u = (rand() - 0.5) * 2 * halfW * 0.95;
+      const r = size * (0.012 + rand() * 0.026) * (0.5 + f);
+      g.beginPath();
+      g.ellipse(cx + u, y - drop * 0.2 + (rand() - 0.5) * drop * 0.35, r * 1.6, r, 0, 0, Math.PI * 2);
+      g.fill();
+    }
   }
 
   const t = new THREE.CanvasTexture(c);

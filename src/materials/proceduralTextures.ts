@@ -249,18 +249,49 @@ export function makeRockTextures(
 
   const strata = bakeField(size, period, (x, y) => {
     // Bedding planes, bent by a low-frequency warp so they are not ruler-straight.
-    const warp = fbm2(n, x * 0.7, y * 0.7, { octaves: 3 }) * 0.55;
-    const bands = Math.sin((y + warp) * Math.PI * 5.5) * 0.5 + 0.5;
-    return Math.pow(bands, 1.6) * 0.7 + fbm2(n, x * 2.2, y * 2.2, { octaves: 4 }) * 0.5;
+    //
+    // BAND COUNT. 5.5 bands over a period-5 field is 13.75 bands per texture
+    // tile; at the 3.3 m tile the rock props use that is a 24 cm band, which does
+    // not read as bedding at all — it reads as pebbly stipple, and stipple plus a
+    // dark tone is what made the outcrops look like noise-covered holes. 3.2 gives
+    // 8 bands per tile: ~40 cm on a boulder, ~1.6 m on a terrain wall, both of
+    // which read unmistakably as strata.
+    // WARP FREQUENCY IS THE WHOLE GAME HERE. One bed spans 2/3.2 = 0.625 units of
+    // y. The original warp had amplitude 0.55 at frequency 0.7 — a displacement
+    // of almost a whole bed, changing over the width of a bed — which does not
+    // bend bedding, it shreds it into a brain-coral swirl. Warping at a *much*
+    // lower frequency than one bed instead does what geology does:
+    //
+    //   dip     — a gentle tilt across x, so the beds are not dead level.
+    //   stretch — a slow squeeze/spread along y, so bed THICKNESS varies down the
+    //             sequence instead of every bed being identical (which is what
+    //             made the first fixed version read as corrugated pipe).
+    const dip = fbm2(n, x * 0.28 + 5, y * 0.05, { octaves: 2 }) * 0.3;
+    const stretch = fbm2(n, x * 0.06, y * 0.22 - 3, { octaves: 2 }) * 0.42;
+    const bands = Math.sin((y + dip + stretch) * Math.PI * 3.2) * 0.5 + 0.5;
+    // Competence: only some beds are hard enough to stand proud of the face. The
+    // rest weather back flush and read as tone rather than as relief.
+    const competent = 0.3 + 0.7 * saturate(fbm2(n, x * 0.05, y * 0.75 + 11, { octaves: 2 }) * 1.7 + 0.5);
+    return (
+      Math.pow(bands, 1.6) * 0.82 * competent + fbm2(n, x * 1.8, y * 1.8, { octaves: 4 }) * 0.42
+    );
   });
 
   const cracks = bakeField(size, period, (x, y) => {
     // Worley *edges* (distance to the second-nearest boundary) read as fractures.
-    const w = worley2(x * 2.6, y * 2.6, 19);
-    return 1 - smoothstep(0.0, 0.13, w);
+    //
+    // FREQUENCY. At x2.6 this was 13 cells across a tile with a wide (0.13) edge
+    // band, which is not jointing — it is a honeycomb, and on a boulder it read
+    // unmistakably as cobblestone or a golf ball. Real jointing is a handful of
+    // widely spaced, narrow planes. x1.15 gives ~6 blocks per tile and the
+    // narrower edge band keeps them as lines rather than gutters.
+    const w = worley2(x * 1.15, y * 1.15, 19);
+    return 1 - smoothstep(0.0, 0.07, w);
   });
 
-  const grit = bakeField(size, period, (x, y) => fbm2(n, x * 9, y * 9, { octaves: 3 }));
+  // Mineral speckle. Dropped from x9 to x5: at x9 this was a 7 cm feature on a
+  // boulder, i.e. sub-pixel noise that only ever aliased.
+  const grit = bakeField(size, period, (x, y) => fbm2(n, x * 5, y * 5, { octaves: 3 }));
 
   const albedoData = new Uint8Array(size * size * 4);
   const height = new Float32Array(size * size);
@@ -268,18 +299,45 @@ export function makeRockTextures(
     const s = strata[i];
     const c = cracks[i];
     const g = grit[i];
-    // Two rock tones lerped by the strata mask, darkened in the fractures.
-    const dark = 0.5 - c * 0.34;
-    const r = (0.30 + s * 0.20) * dark + g * 0.05;
-    const gg = (0.29 + s * 0.19) * dark + g * 0.05;
-    const b = (0.30 + s * 0.185) * dark + g * 0.055;
-    albedoData[i * 4] = byte(r);
-    albedoData[i * 4 + 1] = byte(gg);
-    albedoData[i * 4 + 2] = byte(b);
+    // TONE. This is written in *sRGB* (the texture is flagged SRGBColorSpace and
+    // decoded in hardware), so the numbers here are display values, not
+    // reflectances. That distinction was the whole bug: the previous authoring
+    // used 0.15..0.30, which reads as "15-30% grey" but decodes to 2-5% LINEAR
+    // reflectance — an order of magnitude darker than any real stone, and no
+    // amount of sunlight can make a 3% reflector look like anything but a hole
+    // punched in the world.
+    //
+    // Sunlit alpine gneiss/schist is 15-25% linear reflectance. Encoded:
+    //   linear 0.16 -> sRGB 0.44      linear 0.32 -> sRGB 0.60
+    // The band below runs to the top of that and slightly past it: rock beside
+    // 90%-albedo snow is competing with the brightest natural surface there is,
+    // and half a stop of licence is what keeps it reading as stone rather than as
+    // a silhouette. The two lithologies (pale quartz-rich bands vs darker
+    // biotite-rich ones) are the strata lerp.
+    const tone = 0.44 + s * 0.16;
+    // Fractures are *shadowed*, not black: a joint 3 cm deep loses maybe a third
+    // of its sky, and that is all. c * 0.34 as a multiply on an already-dark
+    // value is what turned every crack into a black line.
+    const shade = 1 - c * 0.26;
+    // Mineral speckle, signed so it does not bias the mean brightness.
+    const speck = (g - 0.5) * 0.055;
+    const base = tone * shade + speck;
+    // Faint warm cast. Himalayan gneiss is grey with an iron-stained warmth;
+    // pushing it further reads as desert sandstone, which is worse than neutral.
+    albedoData[i * 4] = byte(base * 1.035);
+    albedoData[i * 4 + 1] = byte(base);
+    albedoData[i * 4 + 2] = byte(base * 0.955);
     // Alpha carries roughness: fractured rock is rougher, polished strata less so.
     albedoData[i * 4 + 3] = byte(0.68 + c * 0.22 + s * 0.08);
-    // Relief: strata stand proud, cracks cut in.
-    height[i] = s * 0.7 - c * 0.9 + g * 0.25;
+    // Relief: strata stand proud, cracks cut in. Weighted so BEDDING dominates —
+    // that is the read the whole texture exists to deliver, and previously the
+    // crack field out-shouted it by a factor of more than one.
+    // The crack field is a thin-line field: its *gradient* is an order of
+    // magnitude steeper than the smooth bedding sine, so even at a weight of 0.6
+    // it completely dominated the derived normal map and turned every rock into a
+    // honeycomb of cobbles. It belongs in the albedo (where it reads as fracture
+    // staining) and only barely in the relief.
+    height[i] = s * 1.5 - c * 0.18 + g * 0.12;
   }
 
   const normalData = new Uint8Array(size * size * 4);
@@ -382,9 +440,12 @@ export function makePineFoliageTexture(size = 256): THREE.CanvasTexture {
   const cx = size * 0.5;
 
   // Needle sprays fanning out from a central twig, drawn dark-to-light.
+  // These are sRGB display values: rgb(18,42,30) is 1-2% LINEAR reflectance,
+  // i.e. darker than soot, and nothing can light a 1% reflector. Real snow-dusted
+  // conifer needles measure ~6-12% linear, which is sRGB 0.28-0.38.
   for (let pass = 0; pass < 2; pass++) {
     const dark = pass === 0;
-    g.strokeStyle = dark ? 'rgba(18,42,30,0.95)' : 'rgba(46,86,58,0.85)';
+    g.strokeStyle = dark ? 'rgba(58,84,66,0.95)' : 'rgba(94,124,102,0.85)';
     for (let i = 0; i < 150; i++) {
       const t = rand();
       const y = size * (0.05 + t * 0.92);

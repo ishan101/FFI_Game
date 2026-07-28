@@ -53,11 +53,14 @@ export class TerrainSystem implements System, TerrainService {
     snowRoughness: 0.78,
     /** `1 - n.y` at which rock starts showing through the snow. */
     rockThreshold: 0.47,
+    /** How readily snow lodges on the exposed rock's ledges and crevices. */
+    rockSnow: 0.62,
     /** Wind-scoured ice amount. */
     ice: 1.0,
-    /** Distances (m) at which fine and mid detail have fully faded. */
+    /** Distances (m) at which fine and mid detail have fully faded. The mid band
+     *  has to be gone before the far valley wall or it aliases into speckle. */
     fadeFine: 26,
-    fadeMid: 240,
+    fadeMid: 150,
     /** Visual depth multiplier for footprints. */
     deform: 1.0,
   };
@@ -97,6 +100,7 @@ export class TerrainSystem implements System, TerrainService {
       normalStrength: this.tuning.normalStrength,
       roughness: this.tuning.snowRoughness,
       rockThreshold: this.tuning.rockThreshold,
+      rockSnow: this.tuning.rockSnow,
       ice: this.tuning.ice,
       fade: [this.tuning.fadeFine, this.tuning.fadeMid],
     });
@@ -143,6 +147,7 @@ export class TerrainSystem implements System, TerrainService {
       this.tuning.snowRoughness,
     );
     (u.uRockLook.value as THREE.Vector4).x = this.tuning.rockThreshold;
+    (u.uRockSnow as { value: number }).value = this.tuning.rockSnow;
     (u.uIceLook.value as THREE.Vector4).x = this.tuning.ice;
     (u.uDetailFade.value as THREE.Vector2).set(this.tuning.fadeFine, this.tuning.fadeMid);
   }
