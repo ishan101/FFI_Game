@@ -48,7 +48,11 @@ import {
   CHECKPOINT_Z,
   MAX_AUTHORED_STEP_UP,
   MAX_JUMP_RISE,
+  PAD_RISE,
   PLAYER_RADIUS,
+  POLE_HEIGHT,
+  POLE_X,
+  POLE_Z,
   SAFETY_FRACTION,
   SPAWN_LEAD_Z,
   allBands,
@@ -60,6 +64,9 @@ import {
   auditRetryPoints,
   auditRouteOrder,
   auditStagingClearance,
+  answerZ,
+  gateLanes,
+  laneX,
   retryZ,
 } from './layout';
 import { PlatformKit } from './platformKit';
@@ -72,6 +79,11 @@ import {
   makeWaySignTexture,
 } from './signage';
 import { TraversalCourse } from './traversal';
+
+/** Slack in metres past a crossing before the objective marker moves on to the
+ *  next one. Wide enough that standing on the far lip of a landing does not make
+ *  the marker flicker between two crossings. */
+const OBJECTIVE_PASSED = 2.5;
 
 /** Seconds the death card stays up before the respawn. Mirrored by HUDSystem. */
 const RESPAWN_DELAY = 1.7;
@@ -93,6 +105,8 @@ export class DirectorSystem implements System, GameDirectorService, DirectorInte
   private kit!: PlatformKit;
   private course!: TraversalCourse;
   private gates: CheckpointGate[] = [];
+  /** Every authored crossing point, route-ordered. See `buildCrossings`. */
+  private crossings: Array<{ x: number; z: number; y: number; label: string }> = [];
   private finale: FinaleHooks | null = null;
 
   /** Answer-board textures, shared by answer text across the whole run. */
@@ -177,6 +191,8 @@ export class DirectorSystem implements System, GameDirectorService, DirectorInte
       this.gates.push(gate);
     }
 
+    this.buildCrossings((x, z) => terrain.height(x, z));
+
     const spawn = this.spawnPoint(0);
     player.teleport(spawn.position, spawn.yaw);
 
@@ -185,6 +201,85 @@ export class DirectorSystem implements System, GameDirectorService, DirectorInte
     if (ctx.flags.debug) this.logAudit();
 
     ctx.services.set('director', this);
+  }
+
+  /* ---------------------------------------------------------------- */
+  /* Where to go next                                                 */
+  /* ---------------------------------------------------------------- */
+
+  /**
+   * Every place on the route where the player is meant to cross something, in
+   * route order. Built once from the same authored data the geometry is built
+   * from, so a marker can never point at a crossing that is not there.
+   *
+   * This list exists because of a specific, repeated play-test failure: the
+   * player walks up to a band or a rampart somewhere other than an opening, sees
+   * a wall taller than he can jump with no cue in sight, and concludes the game
+   * is broken. Portal towers, light columns and breadcrumb ribbons all help — and
+   * all of them are only visible if you happen to be looking at the right 3 m of
+   * a 68 m wall. A screen-space marker is the only cue that reaches a player who
+   * is looking the wrong way.
+   */
+  private buildCrossings(height: (x: number, z: number) => number): void {
+    const out: Array<{ x: number; z: number; y: number; label: string }> = [];
+
+    for (let cp = 0; cp < CHECKPOINT_COUNT; cp++) {
+      const z = answerZ(cp);
+      for (let slot = 0; slot < 4; slot++) {
+        const x = laneX(slot);
+        out.push({ x, z, y: height(x, z) + PAD_RISE + 1.2, label: 'ANSWER' });
+      }
+    }
+
+    for (const seg of this.course.segments) {
+      for (const band of seg.bands) {
+        if (band.style === 'step') {
+          out.push({ x: 0, z: band.z, y: height(0, band.z) + band.rise + 1.2, label: 'JUMP UP' });
+          continue;
+        }
+        for (const lane of gateLanes(band)) {
+          const front = lane.steps[0];
+          out.push({
+            x: front.x,
+            z: front.z,
+            y: front.top + 1.4,
+            label: lane.launch ? 'LEAP' : 'CROSS',
+          });
+        }
+      }
+    }
+
+    // Route order: the player travels towards -Z, so descending z is "onward".
+    out.sort((a, b) => b.z - a.z);
+    this.crossings = out;
+  }
+
+  objective(from: THREE.Vector3): { position: THREE.Vector3; label: string } | null {
+    if (this.completed) {
+      return {
+        position: new THREE.Vector3(POLE_X, this.ctx.services.need('terrain').height(POLE_X, POLE_Z) + POLE_HEIGHT * 0.6, POLE_Z),
+        label: 'HOIST THE FLAG',
+      };
+    }
+    // The nearest crossing that is still ahead. `OBJECTIVE_PASSED` is the slack
+    // that stops the marker flickering back to a crossing the player is standing
+    // on the far edge of.
+    let bestZ = -Infinity;
+    for (const c of this.crossings) {
+      if (c.z > from.z - OBJECTIVE_PASSED) continue;
+      bestZ = c.z;
+      break;
+    }
+    if (bestZ === -Infinity) return null;
+    // Of the lanes at that crossing, the one the player is closest to: the marker
+    // should send him to the nearest way through, not to lane A every time.
+    let best: { x: number; z: number; y: number; label: string } | null = null;
+    for (const c of this.crossings) {
+      if (Math.abs(c.z - bestZ) > 2.5) continue;
+      if (!best || Math.abs(c.x - from.x) < Math.abs(best.x - from.x)) best = c;
+    }
+    if (!best) return null;
+    return { position: new THREE.Vector3(best.x, best.y, best.z), label: best.label };
   }
 
   /** One texture per distinct answer string, reused across slots and reshuffles. */

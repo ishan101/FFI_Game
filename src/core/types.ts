@@ -313,6 +313,15 @@ export interface GameDirectorService {
   restart(): void;
   /** Spawn transform for a checkpoint. */
   spawnPoint(index: number): { position: THREE.Vector3; yaw: number };
+  /**
+   * Where the player has to get to next: the nearest crossing point ahead of
+   * them, or the flagpole once the quiz is done. The HUD turns this into an
+   * on-screen marker, which is the only cue that works when the player is stood
+   * somewhere the world cues cannot reach — 20 m along a wall from its nearest
+   * opening, for instance, which is how "checkpoint 4 is just a big wall"
+   * happens.
+   */
+  objective(from: THREE.Vector3): { position: THREE.Vector3; label: string } | null;
 }
 
 export interface HUDService {

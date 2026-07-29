@@ -166,10 +166,6 @@ const FLANK_ROUGH_X = 6.5;
  *  a mat lying on the plug, a signpost off to the side) was shorter than it and
  *  therefore invisible from the approach. */
 const PORTAL_OVERSHOOT = 1.9;
-/** Tallest a drift bank may stand above the snow at the foot of a wall. Well
- *  under the shallowest authored step-up (1.0 m), so it can never turn into a
- *  free half-step that shortens a climb. */
-const DRIFT_MAX_H = 0.4;
 /**
  * Metres of wall per texture tile on a band body. Was 2.4, which put four courses
  * of rock strata on a 4.4 m wall and read as breeze block; 4.2 gives strata at
@@ -269,56 +265,6 @@ function crownBoxes(
         y1: b.top + h,
         z0: dz - halfD,
         z1: dz + halfD,
-      });
-    }
-  }
-  return out;
-}
-
-/**
- * Snow drifted up against the approach face of a band, in uneven scallops.
- *
- * Purely cosmetic, and it is the cheapest realism win available here: a wall that
- * meets the snowfield on a perfectly straight line reads as a panel someone
- * carried up the mountain, and one with drift banked against it reads as part of
- * the mountain. Kept below `DRIFT_MAX_H` so it can never become a step that
- * shortens the climb, and skipped across the openings so it cannot foul a
- * crossing or hide a plug.
- */
-function driftBoxes(
-  blocks: ReadonlyArray<WallBlock>,
-  openings: ReadonlyArray<{ x0: number; x1: number }>,
-  t: number,
-  seed: number,
-): Array<{ x0: number; x1: number; y0: number; y1: number; z0: number; z1: number }> {
-  const out: Array<{ x0: number; x1: number; y0: number; y1: number; z0: number; z1: number }> = [];
-  const rand = mulberry32(seed);
-  for (const b of blocks) {
-    const w = b.x1 - b.x0;
-    if (w < 0.5) continue;
-    // Measured off the real snow line, not off `bottom` (which is metres down).
-    const snow = b.groundFront ?? b.groundMin ?? b.top - 1.2;
-    const foot = snow - 0.5;
-    const n = Math.max(1, Math.round(w / 1.8));
-    for (let i = 0; i < n; i++) {
-      const x0 = b.x0 + (i * w) / n;
-      const x1 = b.x0 + ((i + 1) * w) / n;
-      const mid = (x0 + x1) / 2;
-      // Never in front of a crossing.
-      let clear = true;
-      for (const o of openings) {
-        if (mid > o.x0 - 1.2 && mid < o.x1 + 1.2) clear = false;
-      }
-      if (!clear) continue;
-      const h = 0.24 + rand() * DRIFT_MAX_H;
-      const reach = 0.45 + rand() * 0.8;
-      out.push({
-        x0,
-        x1,
-        y0: foot,
-        y1: Math.min(b.top - 0.25, snow + h),
-        z0: t - 0.05,
-        z1: t + reach,
       });
     }
   }
@@ -855,13 +801,6 @@ export class PlatformKit {
     cap.castShadow = cap.receiveShadow = true;
     g.add(cap);
 
-    // Drift banked against the foot, same reasoning as the gate wall.
-    const drift = driftBoxes(blocks, [], t, seed + 653);
-    if (drift.length > 0) {
-      const skirt = new THREE.Mesh(this.geo(boxSoup(drift, 2.6)), this.snow);
-      skirt.castShadow = skirt.receiveShadow = true;
-      g.add(skirt);
-    }
 
     // NO PAINT ON A STEP BAND. There were chevrons here, then a saffron flash
     // where the chevrons had been, and a capture shows why neither belongs: a
@@ -924,17 +863,6 @@ export class PlatformKit {
     const cap = new THREE.Mesh(this.geo(boxSoup(caps, 1.6)), this.snow);
     cap.castShadow = cap.receiveShadow = true;
     g.add(cap);
-
-    // Wind-blown drift banked against the foot of the wall. Without it the wall
-    // meets the snow on a dead straight line and reads as a fence panel dropped
-    // on the mountain; with it, it reads as something the mountain has drifted up
-    // against. Skipped inside the openings so it never fouls a crossing.
-    const drift = driftBoxes(blocks, openings, t, seed + 887);
-    if (drift.length > 0) {
-      const skirt = new THREE.Mesh(this.geo(boxSoup(drift, 2.6)), this.snow);
-      skirt.castShadow = skirt.receiveShadow = true;
-      g.add(skirt);
-    }
 
     // Marking on the approach face. A gate wall gets JAMBS ONLY — two vertical
     // flashes of route paint framing each opening, i.e. a doorframe. It used to
@@ -1195,12 +1123,17 @@ export class PlatformKit {
       this.shaftTex = makeShaftTexture();
       this.track(this.shaftTex);
     }
+    // NOT ADDITIVE. Additive blending adds light to what is already there, and
+    // what is already there is 90%-albedo sunlit snow — so the column was
+    // mathematically incapable of showing up against the one background it has to
+    // show up against. A play-tester stood at a gate and reported it as "just a
+    // big wall" with no cue in sight. Normal blending TINTS instead of adding, so
+    // the column reads as a saffron shaft on snow and still glows against sky.
     const m = new THREE.MeshBasicMaterial({
       map: this.shaftTex,
-      color: 0xffd08a,
+      color: 0xffa53d,
       transparent: true,
-      opacity: 0.3,
-      blending: THREE.AdditiveBlending,
+      opacity: 0.5,
       depthWrite: false,
       side: THREE.DoubleSide,
     });
@@ -1213,17 +1146,63 @@ export class PlatformKit {
       this.ribbonTex = makeRibbonTexture();
       this.track(this.ribbonTex);
     }
+    // Same reasoning as the light column: a breadcrumb that only adds light is
+    // invisible on snow.
     const m = new THREE.MeshBasicMaterial({
       map: this.ribbonTex,
-      color: 0xffb768,
+      color: 0xff9c33,
       transparent: true,
-      opacity: 0.5,
-      blending: THREE.AdditiveBlending,
+      opacity: 0.62,
       depthWrite: false,
       side: THREE.DoubleSide,
     });
     this.track(m);
     return m;
+  }
+
+  /**
+   * THE TROUGH FILLER — the fix for "the character is still entering the
+   * obstacles", and the last of three separate causes of that one complaint.
+   *
+   * A staircase of step bands is authored as walls 3.2-3.8 m apart, each 2.4 m
+   * thick. That leaves a 1.0-1.4 m slot of open snow between consecutive walls,
+   * with a 1.2-1.45 m face on BOTH sides of it. A player who fluffs a hop drops
+   * into that slot and is stood in a pit up to his chest, with a wall in front of
+   * him and a wall behind him — and a play-tester photographed exactly that and
+   * read it, correctly, as the obstacle having swallowed him. (It is escapable: a
+   * 1.45 m lip against a 2.44 m apex. Escapable is not the same as acceptable.)
+   *
+   * Filling the slot flush with the DOWNHILL wall's crest turns the row of fences
+   * into what it was always meant to be: a flight of terraces. Each crest is still
+   * a jump above the one before it, because the ground under the next wall is a
+   * ramp's worth higher — the geometry of the climb is unchanged, and every audit
+   * still measures its step-ups from the terrain, so they stay conservative.
+   */
+  makeCrestFill(
+    blocks: ReadonlyArray<WallBlock>,
+    z0: number,
+    z1: number,
+    kind: PlatformKind,
+    seed: number,
+  ): THREE.Group {
+    const g = new THREE.Group();
+    if (blocks.length === 0 || z1 - z0 <= 1e-3) return g;
+    const capH = 0.16;
+    const bodies: Array<{ x0: number; x1: number; y0: number; y1: number; z0: number; z1: number }> = [];
+    const caps: typeof bodies = [];
+    for (const b of blocks) {
+      if (!Number.isFinite(b.top) || !Number.isFinite(b.bottom) || b.top <= b.bottom) continue;
+      bodies.push({ x0: b.x0, x1: b.x1, y0: b.bottom, y1: b.top - capH, z0, z1 });
+      caps.push({ x0: b.x0, x1: b.x1, y0: b.top - capH, y1: b.top, z0, z1 });
+    }
+    const body = new THREE.Mesh(this.geo(boxSoup(bodies, WALL_UV_TILE)), this.bodyMaterial(kind));
+    body.castShadow = body.receiveShadow = true;
+    g.add(body);
+    const cap = new THREE.Mesh(this.geo(boxSoup(caps, 1.8)), this.snow);
+    cap.castShadow = cap.receiveShadow = true;
+    g.add(cap);
+    void seed;
+    return g;
   }
 
   /** Additive landing mat lying on a crest: the same "you can land here" cue the

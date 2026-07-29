@@ -1,4 +1,5 @@
 import type { GameContext, HUDService, QuizQuestion, System } from '../core/types';
+import * as THREE from 'three';
 import { QuestionBanner } from './QuestionBanner';
 import { deathCard, loadingCard, victoryCard } from './screens';
 import {
@@ -62,6 +63,9 @@ export class HUDSystem implements System, HUDService {
   private displayAnswers: string[] | null = null;
   private lastWrong: { slot: number; text: string } | null = null;
   private disposers: Array<() => void> = [];
+  private objectiveEl: HTMLElement | null = null;
+  private objectiveTextEl: HTMLElement | null = null;
+  private objectiveText = '';
 
   /* ---------------------------------------------------------------- */
 
@@ -98,6 +102,11 @@ export class HUDSystem implements System, HUDService {
         </ul>
       </div>
 
+      <div class="hud-objective" data-el="objective" aria-hidden="true">
+        <span class="hud-objective-arrow"></span>
+        <span class="hud-objective-text" data-el="objectivetext"></span>
+      </div>
+
       <div class="hud-banner" data-el="banner" role="status" aria-live="polite"></div>
       <div class="hud-toast" data-el="toast" role="status" aria-live="polite"></div>
       <div class="hud-screen" data-el="screen"></div>
@@ -114,6 +123,8 @@ export class HUDSystem implements System, HUDService {
     this.toastEl = pick(root, 'toast');
     this.screenEl = pick(root, 'screen');
     this.menuEl = pick(root, 'menu');
+    this.objectiveEl = pick(root, 'objective');
+    this.objectiveTextEl = pick(root, 'objectivetext');
     this.muteBtn = pick<HTMLButtonElement>(root, 'mute');
     this.menuBtn = pick<HTMLButtonElement>(root, 'menubtn');
 
@@ -474,6 +485,77 @@ export class HUDSystem implements System, HUDService {
       this.mutePoll = 0.3;
       this.syncMute();
     }
+    this.updateObjective();
+  }
+
+  /**
+   * THE OBJECTIVE MARKER — "checkpoint 4 is just a big wall".
+   *
+   * It is a wall: 4.8 m of ice across the whole 68 m gully with four openings in
+   * it. Every cue the world carries for those openings — portal towers, a column
+   * of light, a breadcrumb ribbon — only helps a player who is already looking at
+   * the right few metres of it. Stand 20 m off to one side, as the play-tester
+   * did twice, and there is nothing on screen to tell you the openings exist.
+   *
+   * So the crossing gets a screen-space marker: a chevron pinned to the way
+   * through with the distance under it, clamped to the edge of the frame with the
+   * chevron rotated to point off-screen when the target is behind you. That is
+   * the one cue that cannot be missed by looking the wrong way, and it works
+   * identically on a phone.
+   */
+  private updateObjective(): void {
+    const el = this.objectiveEl;
+    if (!el) return;
+    const director = this.ctx.services.get('director');
+    const player = this.ctx.services.get('player');
+    // Hidden on the title/death/victory screens and while a cinematic owns the
+    // camera: the marker is a navigation aid, not decoration.
+    if (!director || !player || this.screenKind !== 'none'
+      || this.ctx.services.get('cameraRig')?.cinematic) {
+      el.classList.remove('is-visible');
+      return;
+    }
+    const target = director.objective(player.position);
+    if (!target) {
+      el.classList.remove('is-visible');
+      return;
+    }
+
+    const camera = this.ctx.camera;
+    _v.copy(target.position).project(camera);
+    // `project` gives z > 1 for points behind the near plane; the x/y it returns
+    // for those is mirrored, so flip it back before deciding which edge to pin to.
+    const behind = _v.z > 1;
+    let nx = behind ? -_v.x : _v.x;
+    let ny = behind ? -_v.y : _v.y;
+
+    const clamped = behind
+      || Math.abs(nx) > OBJ_SAFE_X || ny > OBJ_SAFE_TOP || ny < OBJ_SAFE_BOTTOM;
+    if (clamped) {
+      // Push out along the direction to the target and stop at the safe frame.
+      const len = Math.max(1e-3, Math.hypot(nx, ny));
+      const scale = Math.min(OBJ_SAFE_X / Math.abs(nx || 1e-3), OBJ_SAFE_TOP / Math.abs(ny || 1e-3));
+      nx *= scale;
+      ny *= scale;
+      // Rotation so the chevron points outwards, i.e. at the target.
+      el.style.setProperty('--obj-rot', `${(Math.atan2(-ny, nx) * 180) / Math.PI + 90}deg`);
+      void len;
+    } else {
+      el.style.setProperty('--obj-rot', '0deg');
+    }
+    el.classList.toggle('is-edge', clamped);
+
+    // NDC (-1..1, y up) to percentages of the viewport (y down).
+    el.style.left = `${(nx * 0.5 + 0.5) * 100}%`;
+    el.style.top = `${(0.5 - ny * 0.5) * 100}%`;
+    el.classList.add('is-visible');
+
+    const dist = Math.round(player.position.distanceTo(target.position));
+    const text = `${target.label} · ${dist} m`;
+    if (text !== this.objectiveText) {
+      this.objectiveText = text;
+      if (this.objectiveTextEl) this.objectiveTextEl.textContent = text;
+    }
   }
 
   dispose(): void {
@@ -489,6 +571,14 @@ export class HUDSystem implements System, HUDService {
  * The engine reports progress using raw system names ("terrain", "postfx").
  * Turn them into something a player is happy to read while waiting.
  */
+/** The frame the objective marker is allowed to sit inside, in NDC. Kept clear of
+ *  the question banner at the top and the touch controls at the bottom. */
+const OBJ_SAFE_X = 0.82;
+const OBJ_SAFE_TOP = 0.3;
+const OBJ_SAFE_BOTTOM = -0.6;
+
+const _v = new THREE.Vector3();
+
 const LOADING_TEXT: Record<string, string> = {
   sky: 'Raising the sky\u2026',
   terrain: 'Carving the mountain\u2026',

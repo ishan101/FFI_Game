@@ -285,7 +285,7 @@ const world = await page.evaluate(() => {
   }
   const bands = [];
   for (const g2 of groups.values()) {
-    if (/-plug$|-stone$/.test(g2.tag)) continue;
+    if (/-plug$|-stone$|-fill$/.test(g2.tag)) continue;
     const plug = groups.get(`${g2.tag}-plug`);
     const crossings = [];
     if (plug) {
@@ -572,7 +572,7 @@ await page.evaluate((K) => {
   const walls = new Map();
   for (const c of player.colliders) {
     if (!c.tag || !/^seg\d+-/.test(c.tag)) continue;
-    const base = c.tag.replace(/-plug$|-stone$/, '');
+    const base = c.tag.replace(/-plug$|-stone$|-fill$/, '');
     let w = walls.get(base);
     if (!w) walls.set(base, (w = { tag: base, zFace: -Infinity, zBack: Infinity, lanes: [] }));
     // `zApproach` includes the approach stone, because that is the first thing

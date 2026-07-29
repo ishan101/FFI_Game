@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { clamp, damp, saturate } from '../core/noise';
 import { CHECKPOINT_COUNT, PAD_RISE, PAD_W, answerZ, laneX } from '../game/layout';
-import type { CameraRigService, GameContext, PlayerService, System } from '../core/types';
+import type { BoxCollider, CameraRigService, GameContext, PlayerService, System } from '../core/types';
 
 /**
  * Third-person spring rig with terrain-aware collision.
@@ -38,6 +38,8 @@ export class CameraRigSystem implements System, CameraRigService {
   private target: THREE.Object3D | null = null;
   /** Kept so `recentre()` can read his velocity outside of `update`. */
   private playerRef: PlayerService | null = null;
+  /** Gameplay colliders near the boy this frame. See `collectNearby`. */
+  private readonly nearby: BoxCollider[] = [];
   private orbitYaw = 0;
   private orbitPitch = BASE_PITCH;
   private distance = BASE_DISTANCE;
@@ -269,17 +271,82 @@ export class CameraRigSystem implements System, CameraRigService {
       ? FRAME_PITCH_SOFT + (raw - FRAME_PITCH_SOFT) * FRAME_PITCH_SQUASH
       : raw;
     const pitch = clamp(raw + w * (squashed + FRAME_PITCH_BIAS - raw), -0.55, 1.15);
-    const cp = Math.cos(pitch);
-    _offset.set(
-      Math.sin(this.orbitYaw) * cp,
-      Math.sin(pitch) + 0.22,
-      Math.cos(this.orbitYaw) * cp,
-    ).multiplyScalar(this.currentDistance);
 
     /* ---- boom collision: never clip terrain, never sit inside the boy ---- */
-    const wanted = Math.max(MIN_BOOM, _offset.length());
-    _dir.copy(_offset).divideScalar(wanted);
-    const clear = this.clearBoomLength(ctx, wanted);
+    // Refreshed here, i.e. BEFORE the boom walk and the feet check that both read
+    // it, so neither is working from last frame's neighbourhood.
+    this.collectNearby(ctx);
+
+    /*
+     * PITCH ESCAPE — the fix for "checkpoint 4 is just a big wall", for the three
+     * screenshots of the boy apparently sunk into an obstacle, and (I believe) for
+     * "on mobile the character is just lost after checkpoint 1". One bug behind all
+     * of them:
+     *
+     * The boom walks outwards and stops at the last sample with clearance. If
+     * EVERY sample is blocked it returns 0, and the caller then clamped that up to
+     * MIN_BOOM so the lens would not sit inside the boy — which placed it 2.15 m
+     * behind him instead, i.e. INSIDE the wall. That is exactly the situation one
+     * step past a checkpoint rampart (4.8 m tall, spanning the whole corridor,
+     * immediately behind him): the screen fills with the inside of an ice wall and
+     * the character is nowhere. A harness run measured the whole body hidden at
+     * five separate places on the route, the four ramparts among them.
+     *
+     * A blocked boom is not a distance problem, it is a DIRECTION problem. So try
+     * the authored pitch first and then progressively higher ones: raising the lens
+     * over a wall behind the boy clears it while leaving the yaw — and therefore
+     * the meaning of the player's stick — completely untouched. That last point is
+     * why this escapes upwards and never sideways.
+     */
+    let bestClear = -1;
+    let seenClear = -1;
+    let accepted = false;
+    _dirBest.set(0, 0, 1);
+    _dirSeen.set(0, 0, 1);
+    for (let i = 0; i < PITCH_ESCAPES.length; i++) {
+      const p2 = clamp(pitch + PITCH_ESCAPES[i], -0.55, PITCH_ESCAPE_MAX);
+      const cp2 = Math.cos(p2);
+      _offset.set(
+        Math.sin(this.orbitYaw) * cp2,
+        Math.sin(p2) + 0.22,
+        Math.cos(this.orbitYaw) * cp2,
+      ).multiplyScalar(this.currentDistance);
+      const want2 = Math.max(CLOSE_BOOM, _offset.length());
+      _dir.copy(_offset).divideScalar(want2);
+      const clear2 = this.clearBoomLength(ctx, want2);
+      _probe.copy(this.smoothTarget).addScaledVector(_dir, clear2);
+      const groundY = terrainOf(ctx)?.height(_probe.x, _probe.z);
+      if (groundY !== undefined && _probe.y < groundY + 0.85) _probe.y = groundY + 0.85;
+      const visible = !this.feetHidden(ctx, _probe);
+
+      if (clear2 > bestClear) {
+        bestClear = clear2;
+        _dirBest.copy(_dir);
+      }
+      // Best pose that can actually see him, in case no roomy one can.
+      if (visible && clear2 > seenClear) {
+        seenClear = clear2;
+        _dirSeen.copy(_dir);
+      }
+      // Ideal: room for the lens AND a clear line to his legs.
+      if (clear2 >= ESCAPE_MIN_BOOM && visible) {
+        accepted = true;
+        bestClear = clear2;
+        _dirBest.copy(_dir);
+        break;
+      }
+    }
+    // Preference order: roomy and visible, then visible at whatever length, then
+    // simply the roomiest. SEEING him beats framing him nicely — a close
+    // over-the-shoulder view is worse than the authored one and infinitely better
+    // than a screenful of ice with no boy in it.
+    if (!accepted && seenClear > 0) {
+      bestClear = seenClear;
+      _dirBest.copy(_dirSeen);
+    }
+    _dir.copy(_dirBest);
+    const wanted = Math.max(CLOSE_BOOM, this.currentDistance);
+    const clear = bestClear;
     if (!this.boomReady) {
       this.boom = clear;
       this.boomReady = true;
@@ -289,7 +356,11 @@ export class CameraRigSystem implements System, CameraRigService {
     this.boom = clear < this.boom
       ? damp(this.boom, clear, 22, dt)
       : damp(this.boom, clear, 4.5, dt);
-    this.boom = clamp(this.boom, MIN_BOOM, wanted);
+    // The floor is normally MIN_BOOM, but if the only clear pose is closer than
+    // that then closer is where the lens goes: `clear` already accounts for the
+    // boy's own body, and a buried lens is the worse failure. This is the line
+    // that used to shove the camera 2.15 m back into a rampart.
+    this.boom = clamp(this.boom, Math.min(MIN_BOOM, clear), wanted);
 
     _pos.copy(this.smoothTarget).addScaledVector(_dir, this.boom);
 
@@ -298,6 +369,24 @@ export class CameraRigSystem implements System, CameraRigService {
     if (terrain) {
       const minY = terrain.height(_pos.x, _pos.z) + 0.85;
       if (_pos.y < minY) _pos.y = minY;
+    }
+
+    /* ---- FEET VISIBILITY ----
+     * A play-tester sent three screenshots of the boy apparently sunk into an
+     * obstacle up to his hips. Nothing was inside him in any of them: he was stood
+     * on the snow behind a crest, and the crest — half a metre proud of the ground
+     * he was on — was between him and the lens, cutting his legs off. From the
+     * player's side of the glass that is indistinguishable from the character
+     * having fallen into the wall, and it is why he reported the same bug three
+     * rounds running while every collider-based audit said the level was clean.
+     *
+     * The chase boom already refuses to sit INSIDE geometry. It now also refuses to
+     * sit where geometry hides his feet: lift until the line from the lens to his
+     * ankles is clear, or until the allowance runs out.
+     */
+    for (let i = 0; i < FEET_LIFT_STEPS; i++) {
+      if (!this.feetHidden(ctx, _pos)) break;
+      _pos.y += FEET_LIFT_STEP;
     }
 
     camera.position.copy(_pos);
@@ -331,15 +420,21 @@ export class CameraRigSystem implements System, CameraRigService {
     // metres, and it is the real one the player is looking for.
     _chest.copy(this.target.position);
     _chest.y += 1.0;
-    for (let i = 0; i < 4; i++) {
+    for (let i = 0; i < SAFE_ITERATIONS; i++) {
       _probe.copy(_chest).project(camera);
       if (Math.abs(_probe.x) < SAFE_NDC_X && _probe.y > SAFE_NDC_LOW && _probe.y < SAFE_NDC_HIGH) {
         break;
       }
       // Give up the checkpoint framing first — it is a nice-to-have — then walk
       // the look point onto the boy himself, which centres him by construction.
+      // The last iteration goes all the way, so the loop cannot run out of
+      // attempts with him still off screen (which it did: a portrait mash test
+      // measured two such frames when the boy was moving fast during a pose
+      // change).
       this.frameAim.multiplyScalar(0.4);
-      _look.copy(this.smoothTarget).addScaledVector(this.frameAim, w).lerp(_chest, 0.5);
+      const last = i === SAFE_ITERATIONS - 1;
+      _look.copy(this.smoothTarget).addScaledVector(this.frameAim, w)
+        .lerp(_chest, last ? 1 : 0.5);
       camera.lookAt(_look);
       camera.updateMatrixWorld();
     }
@@ -435,6 +530,64 @@ export class CameraRigSystem implements System, CameraRigService {
   }
 
   /**
+   * The gameplay colliders close enough to the boy to matter this frame.
+   *
+   * There are a few thousand registered colliders (a band wall is ~30 blocks and
+   * there are 21 bands, plus four ramparts), and the boom test walks six samples
+   * against all of them every frame. Filtering once to a handful of neighbours
+   * makes the existing test cheaper AND makes the second test below affordable,
+   * which is the only reason a phone can carry both. The buried seal blocks are
+   * dropped by their absurd height.
+   */
+  private collectNearby(ctx: GameContext): void {
+    const solids = ctx.services.get('player')?.colliders;
+    this.nearby.length = 0;
+    if (!solids) return;
+    const px = this.smoothTarget.x;
+    const pz = this.smoothTarget.z;
+    for (let i = 0; i < solids.length; i++) {
+      const b = solids[i];
+      if (!b.enabled) continue;
+      if (b.max.y - b.min.y > 30) continue;
+      if (b.max.x < px - NEAR_RADIUS || b.min.x > px + NEAR_RADIUS) continue;
+      if (b.max.z < pz - NEAR_RADIUS || b.min.z > pz + NEAR_RADIUS) continue;
+      this.nearby.push(b);
+    }
+  }
+
+  /** Is the line from the lens to his ankles broken by ground or by geometry? */
+  private feetHidden(ctx: GameContext, camPos: THREE.Vector3): boolean {
+    if (!this.target) return false;
+    const terrain = ctx.services.get('terrain');
+    const fx = this.target.position.x;
+    const fy = this.target.position.y + FEET_SIGHT_Y;
+    const fz = this.target.position.z;
+    // k = 0 IS THE LENS ITSELF, and it has to be tested. Without it this check
+    // walked from t=0.125 outwards and so was blind to exactly the case it was
+    // written for: a wall 1.0 m behind the boy with the lens 1.07 m behind him,
+    // i.e. 7 cm inside the wall and clear along every sampled point after that.
+    // A harness dump caught it — the blocking sample sat at t=0.06.
+    for (let k = 0; k <= FEET_SAMPLES; k++) {
+      const t = k / (FEET_SAMPLES + 1);
+      const x = camPos.x + (fx - camPos.x) * t;
+      const y = camPos.y + (fy - camPos.y) * t;
+      const z = camPos.z + (fz - camPos.z) * t;
+      if (terrain && y < terrain.height(x, z) - 0.05) return true;
+      // Samples inside his own footprint are him, not an occluder — except the
+      // lens itself, which must never be inside anything at all.
+      if (k > 0 && Math.abs(x - fx) < 0.45 && Math.abs(z - fz) < 0.45) continue;
+      for (let i = 0; i < this.nearby.length; i++) {
+        const b = this.nearby[i];
+        if (x > b.min.x && x < b.max.x && y > b.min.y && y < b.max.y
+          && z > b.min.z && z < b.max.z) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  /**
    * Walk out along the boom and return the length that still has clearance over
    * the terrain. Cheap heightfield samples rather than a raycast: the ground is
    * an analytic function here, and this runs every frame.
@@ -446,8 +599,9 @@ export class CameraRigSystem implements System, CameraRigService {
     // heightfield is why a play-test ended up with the lens INSIDE a checkpoint
     // sign, filling the screen with blown-up letters: the sign is a collider, not
     // terrain, so the boom walked straight through it.
-    const player = ctx.services.get('player');
-    const solids = player?.colliders;
+    // `this.nearby` is refreshed every frame before this runs; using it here means
+    // the boom walk tests a handful of boxes instead of a few thousand.
+    const solids = this.nearby;
 
     let ok = wanted;
     for (let i = 1; i <= BOOM_SAMPLES; i++) {
@@ -458,7 +612,7 @@ export class CameraRigSystem implements System, CameraRigService {
 
       let blocked = y < terrain.height(x, z) + BOOM_CLEARANCE;
 
-      if (!blocked && solids) {
+      if (!blocked) {
         // Inflate each box by the clearance so the lens stops short of a face
         // rather than grazing it (a near-plane sliver of wall is as bad as being
         // inside it).
@@ -483,8 +637,13 @@ export class CameraRigSystem implements System, CameraRigService {
         break;
       }
     }
-    return Math.max(MIN_BOOM, ok);
+    return Math.max(CLOSE_BOOM, ok);
   }
+}
+
+/** Terrain service, or undefined during boot before it has registered. */
+function terrainOf(ctx: GameContext) {
+  return ctx.services.get('terrain');
 }
 
 /** Shortest-way-round angular smoothing, shared with the character's facing. */
@@ -540,13 +699,42 @@ const _dir = new THREE.Vector3();
 const _pos = new THREE.Vector3();
 const _look = new THREE.Vector3();
 const _probe = new THREE.Vector3();
+const _dirBest = new THREE.Vector3();
+const _dirSeen = new THREE.Vector3();
+
+/** Pitch offsets tried when the boom is blocked, in radians. First entry is zero:
+ *  the authored pitch is always preferred, and the lens only climbs if it has to. */
+const PITCH_ESCAPES = [0, 0.28, 0.56, 0.85, 1.15];
+/** Hard ceiling while escaping. Past this the view is effectively top-down, which
+ *  is ugly but always legible — and it is the last resort, not the first. */
+const PITCH_ESCAPE_MAX = 1.4;
+/** Absolute floor on the boom when geometry leaves no room: an over-the-shoulder
+ *  view. Still outside the character's own capsule, so the lens is never inside
+ *  him, and near enough to a wall behind him to stay out of it. */
+const CLOSE_BOOM = 1.15;
+/** Boom length that counts as "the lens has room". Comfortably past MIN_BOOM so an
+ *  accepted pose is never grazing the surface it just escaped. */
+const ESCAPE_MIN_BOOM = 2.6;
 const _chest = new THREE.Vector3();
+
+/** How far from the boy a collider has to be before it cannot possibly occlude
+ *  him or the boom. */
+const NEAR_RADIUS = 12;
+/** Height up his legs the camera must have a clear line to: just above the ankle,
+ *  so a crest lip cutting him off at the shin still counts as hidden. */
+const FEET_SIGHT_Y = 0.22;
+const FEET_SAMPLES = 7;
+/** Lift allowance for clearing an occluder, in steps of FEET_LIFT_STEP. Bounded so
+ *  a player pinned in a genuine hole gets a raised view rather than a bird's eye. */
+const FEET_LIFT_STEPS = 5;
+const FEET_LIFT_STEP = 0.42;
 
 /** One-frame movement past which the follow cuts instead of chasing. */
 const TELEPORT_SNAP = 6;
 
 /** The box the character must stay inside, in NDC. Narrower than the frame on
  *  purpose: half a boy on the edge of the screen is still a lost boy. */
+const SAFE_ITERATIONS = 5;
 const SAFE_NDC_X = 0.86;
 const SAFE_NDC_LOW = -0.86;
 /** The question banner owns the top of the frame, so the ceiling is well below 1.

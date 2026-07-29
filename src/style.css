@@ -1780,3 +1780,63 @@ body {
     --line: rgba(255, 255, 255, 0.4);
   }
 }
+
+
+/* ------------------------------------------------------------------ */
+/* Objective marker                                                    */
+/* ------------------------------------------------------------------ */
+/* A chevron pinned to the next crossing, with the distance under it. Positioned
+   from script every frame (left/top as percentages of the HUD box) and clamped to
+   the safe frame; when the target is off screen or behind the camera the marker
+   sits on the edge and `--obj-rot` turns the chevron to point at it.
+
+   This exists because a play-tester twice stood at a wall 20 m from its nearest
+   opening and reported the checkpoint as "just a big wall" — every world-space cue
+   for an opening is invisible unless you are already looking at it. */
+.hud-objective {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  transform: translate(-50%, -50%);
+  opacity: 0;
+  transition: opacity 0.25s ease;
+  pointer-events: none;
+  will-change: left, top;
+}
+.hud-objective.is-visible {
+  opacity: 0.92;
+}
+.hud-objective-arrow {
+  width: 0;
+  height: 0;
+  /* Points up by default: the chevron only ever rotates when clamped to an edge. */
+  border-left: 9px solid transparent;
+  border-right: 9px solid transparent;
+  border-bottom: 13px solid var(--saffron-lit, #ffb457);
+  filter: drop-shadow(0 1px 2px rgba(4, 8, 14, 0.85));
+  transform: rotate(var(--obj-rot, 0deg));
+}
+.hud-objective-text {
+  padding: 2px 8px;
+  border-radius: 9px;
+  background: rgba(10, 15, 22, 0.62);
+  color: #f4f7ff;
+  font: 700 10px/1.2 var(--font-ui, system-ui, sans-serif);
+  letter-spacing: 0.09em;
+  white-space: nowrap;
+}
+/* On the edge of the frame the chevron is the message; the label would be clipped
+   and, worse, would jitter as the camera turns. */
+.hud-objective.is-edge .hud-objective-text {
+  opacity: 0.75;
+}
+@media (max-width: 430px) {
+  .hud-objective-text {
+    font-size: 9px;
+    padding: 2px 6px;
+  }
+}

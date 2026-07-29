@@ -35,6 +35,7 @@ import * as THREE from 'three';
 import type { BoxCollider, SurfaceKind } from '../core/types';
 import { terrainHeight } from '../world/terrain/heightfield';
 import {
+  type BandBox,
   type BandSpec,
   type CourseSegment,
   type PlatformSpec,
@@ -49,6 +50,11 @@ import { makeWaySignTexture } from './signage';
 /** How far a plug platform's collider extends below its top face. Deep enough
  *  that it seals its opening from the side even where the ground falls away. */
 const PLUG_COLLIDER_DEPTH = 2.8;
+/** Widest slot between two consecutive step crests that gets floored over. Any
+ *  wider than this and the gap is a legitimate stretch of route rather than a pit
+ *  the player can fall into and feel swallowed by. */
+const MAX_FILLED_SLOT = 6;
+
 /** Route distance before a band at which its wands and signpost stand. */
 const WAND_LEAD = 4.6;
 /** How far back up the route a crossing's breadcrumb ribbon starts. Long enough
@@ -98,6 +104,8 @@ export class TraversalCourse {
 
     for (const seg of this.segments) {
       let prevZ = Infinity;
+      /** The previous STEP band, for filling the slot between it and this one. */
+      let prevStep: { band: BandSpec; boxes: BandBox[] } | null = null;
       for (const band of seg.bands) {
         const boxes = bandBoxes(band);
         const t = band.d / 2;
@@ -170,8 +178,54 @@ export class TraversalCourse {
           sign.rotation.y = -0.22;
           this.group.add(sign);
         }
+        /* ---- fill the slot behind the previous step of a staircase ---- */
+        if (band.style === 'step') {
+          if (prevStep) {
+            // prev is downhill (larger z); this band is uphill (smaller z).
+            const backOfPrev = prevStep.band.z - prevStep.band.d / 2;
+            const frontOfThis = band.z + band.d / 2;
+            const slot = backOfPrev - frontOfThis;
+            if (slot > 0.05 && slot <= MAX_FILLED_SLOT) {
+              this.buildCrestFill(kit, prevStep.band, prevStep.boxes, frontOfThis, backOfPrev);
+            }
+          }
+          prevStep = { band, boxes };
+        } else {
+          prevStep = null;
+        }
+
         prevZ = band.z;
       }
+    }
+  }
+
+  /**
+   * Solid ground between two consecutive step crests, flush with the downhill
+   * one. See `PlatformKit.makeCrestFill` for why this exists — in short, the slot
+   * between two 1.2 m walls 3.8 m apart is a chest-deep pit, and a play-tester
+   * kept falling into one and reporting that the obstacle had swallowed him.
+   */
+  private buildCrestFill(
+    kit: PlatformKit,
+    band: BandSpec,
+    boxes: BandBox[],
+    z0: number,
+    z1: number,
+  ): void {
+    const visible = boxes.filter((b) => b.visible);
+    const mesh = kit.makeCrestFill(visible, z0, z1, band.kind, band.seed + 1301);
+    this.group.add(mesh);
+    const surface = surfaceOf(band.kind);
+    for (const b of boxes) {
+      this.colliders.push({
+        min: new THREE.Vector3(b.x0, b.bottom, z0),
+        max: new THREE.Vector3(b.x1, b.top, z1),
+        surface,
+        // `-fill` so the playtest's band discovery does not count this as an
+        // obstacle in its own right: it is the floor of one, not a new one.
+        tag: `seg${band.segment}-${band.label}-fill`,
+        enabled: true,
+      });
     }
   }
 

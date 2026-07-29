@@ -134,6 +134,22 @@ export const SHOTS = [
     `,
   },
   {
+    name: 'past-the-wall',
+    intent:
+      'Standing ONE STEP PAST a checkpoint rampart, framed by the live camera rig. '
+      + 'This is the pose a play-tester photographed twice and read as the character '
+      + 'being swallowed by the obstacle: the chase boom used to end up inside the '
+      + '4.8 m wall right behind him. He must be clearly visible, whole.',
+    setup: `
+      const { services } = g;
+      const t = services.need('terrain');
+      const p = services.need('player');
+      // cp3's rampart sits at z = -546; a metre past its uphill face.
+      p.teleport(new THREE.Vector3(-2.4, t.height(-2.4, -549), -549), Math.PI);
+    `,
+    settleFrames: 150,
+  },
+  {
     name: 'mobile-checkpoint',
     intent:
       'Checkpoint 1 with the question live, framed by the LIVE camera rig rather '

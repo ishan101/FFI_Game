@@ -196,6 +196,7 @@ async function mash(name, z, frames) {
     let occluded = 0;
     let insideWall = 0;
     let offScreen = 0;
+    const offAt = [];
     let worstAt = null;
     for (let i = 0; i < o.frames; i++) {
       // A deterministic thumb: mostly forward, with lateral sweeps, jumps, and
@@ -234,10 +235,15 @@ async function mash(name, z, frames) {
           && cam.position.y > c.min.y && cam.position.y < c.max.y
           && cam.position.z > c.min.z && cam.position.z < c.max.z) { inWall = true; break; }
       }
+      // AIM AT THE FEET, not the chest. A play-tester's screenshots of the boy
+      // "inside" an obstacle turned out to be the near lip of the ledge he was
+      // standing on cutting him off at the hip: the boom had settled below crest
+      // level behind him. Chest-height line of sight was clear in every one of
+      // those frames, which is why the earlier version of this check passed them.
       for (let k = 1; k < 12 && !hidden; k++) {
         const t = k / 12;
         const sxp = cam.position.x + (p.x - cam.position.x) * t;
-        const syp = cam.position.y + (p.y + 1 - cam.position.y) * t;
+        const syp = cam.position.y + (p.y + 0.25 - cam.position.y) * t;
         const szp = cam.position.z + (p.z - cam.position.z) * t;
         if (syp < terrain.height(sxp, szp) - 0.15) hidden = true;
         for (const c of player.colliders) {
@@ -253,13 +259,24 @@ async function mash(name, z, frames) {
       v.copy(p);
       v.y += 1;
       v.project(cam);
-      if (!(v.x > -1 && v.x < 1 && v.y > -1 && v.y < 1 && v.z < 1)) offScreen++;
+      // The death, climb and hoist shots deliberately take the camera off the
+      // character — a death card is on screen at the same time. Only frames the
+      // PLAYER is supposed to be in control of are judged.
+      const owned = player.state === 'dead' || player.state === 'climb'
+        || player.state === 'hoist' || player.state === 'celebrate'
+        || g.services.get('cameraRig')?.cinematic === true;
+      if (!owned && !(v.x > -1 && v.x < 1 && v.y > -1 && v.y < 1 && v.z < 1)) {
+        offScreen++;
+        if (offAt.length < 6) {
+          offAt.push({ i, state: player.state, ndc: [+v.x.toFixed(2), +v.y.toFixed(2), +v.z.toFixed(2)] });
+        }
+      }
     }
     input.setVirtualStick(0, 0);
     input.setVirtualButton('jump', false);
     input.lookX = 0;
     input.lookY = 0;
-    return { underSnow, worstUnder: +worstUnder.toFixed(2), worstAt, occluded, insideWall, offScreen, frames: o.frames };
+    return { underSnow, worstUnder: +worstUnder.toFixed(2), worstAt, occluded, insideWall, offScreen, offAt, frames: o.frames };
   }, { z, frames });
 
   console.log(
@@ -268,7 +285,8 @@ async function mash(name, z, frames) {
     `${r.worstAt ? ` (worst ${r.worstUnder} m at x=${r.worstAt.x} z=${r.worstAt.z})` : ''}\n` +
     `  frames with ground or a wall between lens and boy: ${r.occluded}\n` +
     `  frames with the LENS INSIDE solid geometry: ${r.insideWall}\n` +
-    `  frames off screen                  : ${r.offScreen}`,
+    `  frames off screen                  : ${r.offScreen}` +
+    `${r.offAt && r.offAt.length ? `\n  off-screen frames: ${r.offAt.map((a) => `#${a.i} ${a.state} ndc=${a.ndc.join(',')}`).join('; ')}` : ''}`,
   );
   return r;
 }
@@ -280,6 +298,33 @@ results.push(await probe('cold spawn, walking down the route', -40, 240, false))
 results.push(await probe('approaching checkpoint 1 (quiz arms on the way)', -74, 480, true));
 results.push(await probe('past checkpoint 1, into segment 0', -120, 480, false));
 results.push(await probe('approaching checkpoint 2', -224, 480, true));
+
+/* The objective marker: it is a DOM element driven from the render loop, so the
+   only honest check is to read it back out of the document after some play. */
+const marker = await page.evaluate(async () => {
+  const g = window.__game;
+  const THREE = g.THREE;
+  const player = g.services.need('player');
+  const terrain = g.services.need('terrain');
+  g.services.need('director').restart();
+  // Well off to one side of a checkpoint rampart: exactly where the world cues for
+  // the openings are out of sight and the marker is the only thing left.
+  player.teleport(new THREE.Vector3(-22, terrain.height(-22, -536), -536), Math.PI);
+  g.settle(90, 1 / 60);
+  const el = document.querySelector('.hud-objective');
+  return {
+    present: !!el,
+    visible: !!el && el.classList.contains('is-visible'),
+    edge: !!el && el.classList.contains('is-edge'),
+    text: el ? (el.textContent || '').trim() : '',
+    left: el ? el.style.left : '',
+    top: el ? el.style.top : '',
+  };
+});
+console.log(
+  `\nobjective marker 22 m off-lane at a rampart: present=${marker.present}` +
+  ` visible=${marker.visible} clampedToEdge=${marker.edge}\n  reads "${marker.text}" at (${marker.left}, ${marker.top})`,
+);
 
 const mashes = [];
 mashes.push(await mash('checkpoint 1, quiz live', -74, 1800));
@@ -299,6 +344,10 @@ for (const e of errors.slice(0, 4)) console.log(`  ${e}`);
 await browser.close();
 server.kill();
 
+if (!marker.visible) {
+  console.log('\nFAIL: the objective marker did not show while the player was off-lane at a rampart.');
+  process.exit(1);
+}
 if (under > 0) {
   console.log(`\nFAIL: the character was under the snow surface for ${under} frame(s) — invisible, with the camera aimed at a point inside the mountain.`);
   process.exit(1);
