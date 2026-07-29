@@ -107,6 +107,8 @@ export class DirectorSystem implements System, GameDirectorService, DirectorInte
   private gates: CheckpointGate[] = [];
   /** Every authored crossing point, route-ordered. See `buildCrossings`. */
   private crossings: Array<{ x: number; z: number; y: number; label: string }> = [];
+  /** Reused by `objective()`; see the note there about per-frame garbage. */
+  private readonly objectiveOut = { position: new THREE.Vector3(), label: '' };
   private finale: FinaleHooks | null = null;
 
   /** Answer-board textures, shared by answer text across the whole run. */
@@ -255,11 +257,17 @@ export class DirectorSystem implements System, GameDirectorService, DirectorInte
   }
 
   objective(from: THREE.Vector3): { position: THREE.Vector3; label: string } | null {
+    // Allocation-free: the HUD calls this from the frame loop, and a Vector3 plus an
+    // object literal per frame is exactly the kind of garbage that turns into a
+    // periodic hitch on a phone.
     if (this.completed) {
-      return {
-        position: new THREE.Vector3(POLE_X, this.ctx.services.need('terrain').height(POLE_X, POLE_Z) + POLE_HEIGHT * 0.6, POLE_Z),
-        label: 'HOIST THE FLAG',
-      };
+      this.objectiveOut.position.set(
+        POLE_X,
+        this.ctx.services.need('terrain').height(POLE_X, POLE_Z) + POLE_HEIGHT * 0.6,
+        POLE_Z,
+      );
+      this.objectiveOut.label = 'HOIST THE FLAG';
+      return this.objectiveOut;
     }
     // The nearest crossing that is still ahead. `OBJECTIVE_PASSED` is the slack
     // that stops the marker flickering back to a crossing the player is standing
@@ -279,7 +287,9 @@ export class DirectorSystem implements System, GameDirectorService, DirectorInte
       if (!best || Math.abs(c.x - from.x) < Math.abs(best.x - from.x)) best = c;
     }
     if (!best) return null;
-    return { position: new THREE.Vector3(best.x, best.y, best.z), label: best.label };
+    this.objectiveOut.position.set(best.x, best.y, best.z);
+    this.objectiveOut.label = best.label;
+    return this.objectiveOut;
   }
 
   /** One texture per distinct answer string, reused across slots and reshuffles. */

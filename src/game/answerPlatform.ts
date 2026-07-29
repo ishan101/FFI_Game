@@ -125,7 +125,10 @@ export class AnswerPlatform {
     this.stamp = new THREE.Mesh(new THREE.PlaneGeometry(1.05, 1.05), this.stampMaterial);
     this.stamp.position.set(BOARD_W * 0.3, BOARD_LIFT + BOARD_H / 2 + 0.02, BOARD_Z + 0.14);
     this.stamp.rotation.x = BOARD_TILT;
-    this.stamp.renderOrder = 4;
+    // Unique, so two verdict stamps in view can never swap draw order and pop.
+    // See PlatformKit.decalOrder for why that matters now the overlays are
+    // normal-blended rather than additive.
+    this.stamp.renderOrder = kit.nextDecalOrder('stamp');
     this.stamp.visible = false;
     this.root.add(this.stamp);
 

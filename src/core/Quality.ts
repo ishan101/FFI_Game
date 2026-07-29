@@ -105,9 +105,17 @@ export function applyTier(q: QualitySettings, tier: QualityTier, maxAnisotropy =
  * Adaptive resolution governor. Keeps frame time inside a budget by scaling the
  * render resolution before sacrificing effects, which is far less visible.
  */
+/** Windows a down-move locks out any up-move for. Each window is 45 frames plus a
+ *  cooldown, so this is several seconds of committed stability. */
+const UP_LOCKOUT = 4;
+
 export class PerfGovernor {
   private samples: number[] = [];
   private cooldown = 0;
+  /** Consecutive votes for the same direction; a move needs two. */
+  private lastVote = 0;
+  /** Windows remaining before an up-move is trusted again. */
+  private downMoves = 0;
   scale = 1;
   constructor(
     private readonly targetMs = 16.7,
@@ -125,14 +133,49 @@ export class PerfGovernor {
     const p80 = sorted[Math.floor(sorted.length * 0.8)];
     const prev = this.scale;
 
-    if (p80 > this.targetMs * 1.25) this.scale = Math.max(this.minScale, this.scale - 0.1);
-    else if (p80 < this.targetMs * 0.7) this.scale = Math.min(1, this.scale + 0.05);
+    /*
+     * HUNTING IS WORSE THAN BEING SLIGHTLY WRONG.
+     *
+     * Every scale change reallocates the whole post stack's render targets, and the
+     * frame it lands on is visibly different from the one before it. If the
+     * measured cost sits between the two thresholds after a change, the governor
+     * walks back and forth for ever — and on a phone that is a screen that starts
+     * flickering after a few seconds and never stops, which is exactly what a
+     * play-tester reported. Two defences, both aimed at that:
+     *
+     *  - the UP threshold is much stricter than the down one (0.55 of target, not
+     *    0.7) and it will not undo a recent down-move: the headroom has to be real,
+     *    not the 15% that scaling down just bought,
+     *  - a move has to be voted for TWICE in a row, so one noisy window (a garbage
+     *    collection, a texture upload, the phone deciding to throttle) cannot start
+     *    a cycle.
+     */
+    const wantDown = p80 > this.targetMs * 1.25;
+    const wantUp = !wantDown && p80 < this.targetMs * 0.55 && this.downMoves === 0;
+    const vote = wantDown ? -1 : wantUp ? 1 : 0;
+    if (vote === 0 || vote !== this.lastVote) {
+      this.lastVote = vote;
+      this.samples.length = 0;
+      return false;
+    }
+    this.lastVote = 0;
+
+    if (vote < 0) {
+      this.scale = Math.max(this.minScale, this.scale - 0.1);
+      // Remember that we came down here. One up-vote will not be trusted until
+      // this decays, so a down/up cycle cannot form.
+      if (this.scale !== prev) this.downMoves = UP_LOCKOUT;
+    } else {
+      this.scale = Math.min(1, this.scale + 0.05);
+    }
+    if (this.downMoves > 0) this.downMoves--;
 
     if (this.scale !== prev) {
-      this.cooldown = 1.5;
+      this.cooldown = vote > 0 ? 6 : 1.5;
       this.samples.length = 0;
       return true;
     }
+    this.samples.length = 0;
     return false;
   }
 }

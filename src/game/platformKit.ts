@@ -323,6 +323,32 @@ export class PlatformKit {
 
   private pennant: THREE.Texture;
   private glowTex: THREE.Texture;
+  /**
+   * DETERMINISTIC DRAW ORDER FOR THE DECALS — the fix for "after a few seconds it
+   * starts flickering and the flickering is not stopping" on mobile.
+   *
+   * Every additive card in this kit used `renderOrder = 2`. Within one renderOrder
+   * three.js sorts transparent objects back-to-front by distance, so two
+   * overlapping decals swap places as the camera moves — and while they were all
+   * ADDITIVE that was invisible, because addition is commutative and the composite
+   * is identical either way round. Last round I switched the light columns and the
+   * breadcrumb ribbons to normal blending (additive cannot show up against sunlit
+   * snow, which is a real problem it solved). Normal alpha blending is NOT
+   * commutative: the same harmless sort flip now changes the pixels, and near a
+   * gate there are four or five of these things overlapping, so a camera that
+   * micro-moves makes the screen crawl.
+   *
+   * Each decal instance now gets its own renderOrder from a counter, banded by
+   * class. Two decals can never tie, so nothing can ever swap, whatever the camera
+   * does.
+   */
+  private decalOrder = { mat: 200, ribbon: 400, shaft: 600, halo: 800, badge: 1000, stamp: 1200 };
+
+  /** Next unique draw order for a transparent overlay. See `decalOrder`. */
+  nextDecalOrder(kind: 'mat' | 'ribbon' | 'shaft' | 'halo' | 'badge' | 'stamp'): number {
+    return this.decalOrder[kind]++;
+  }
+
   private shaftTex?: THREE.Texture;
   private ribbonTex?: THREE.Texture;
   private readonly lowTier: boolean;
@@ -540,7 +566,7 @@ export class PlatformKit {
     const glow = new THREE.Mesh(this.geo(new THREE.PlaneGeometry(w * 1.02, d * 2.4)), glowMaterial);
     glow.rotation.x = -Math.PI / 2;
     glow.position.y = 0.035;
-    glow.renderOrder = 2;
+    glow.renderOrder = this.decalOrder.mat++;
     group.add(glow);
 
     return { group, rim, rimMaterial, glow, glowMaterial };
@@ -586,7 +612,7 @@ export class PlatformKit {
     const badgeSize = panelH * 0.5;
     const badge = new THREE.Mesh(this.geo(new THREE.PlaneGeometry(badgeSize, badgeSize)), badgeMat);
     badge.position.set(-panelW / 2 + badgeSize * 0.62, 0.02, 0.03);
-    badge.renderOrder = 3;
+    badge.renderOrder = this.decalOrder.badge++;
     group.add(badge);
 
     return { group, panel: panelMat, badge: badgeMat };
@@ -977,7 +1003,7 @@ export class PlatformKit {
       const halo = new THREE.Mesh(this.geo(new THREE.PlaneGeometry(1.5, 1.5)), this.haloMaterial());
       halo.position.copy(lantern.position);
       halo.position.z += 0.12;
-      halo.renderOrder = 3;
+      halo.renderOrder = this.decalOrder.halo++;
       g.add(halo);
     }
 
@@ -1002,7 +1028,7 @@ export class PlatformKit {
       this.shaftMaterial(),
     );
     shaft.position.y = (towerH + 5.5) / 2;
-    shaft.renderOrder = 2;
+    shaft.renderOrder = this.decalOrder.shaft++;
     g.add(shaft);
 
     return g;
@@ -1020,7 +1046,7 @@ export class PlatformKit {
       this.shaftMaterial(),
     );
     shaft.position.y = height / 2;
-    shaft.renderOrder = 2;
+    shaft.renderOrder = this.decalOrder.shaft++;
     return shaft;
   }
 
@@ -1067,7 +1093,7 @@ export class PlatformKit {
     geo.computeBoundingSphere();
     this.geo(geo);
     const mesh = new THREE.Mesh(geo, this.ribbonMaterial());
-    mesh.renderOrder = 2;
+    mesh.renderOrder = this.decalOrder.ribbon++;
     return mesh;
   }
 
@@ -1088,7 +1114,7 @@ export class PlatformKit {
       this.haloMaterial(),
     );
     halo.position.z = 0.1;
-    halo.renderOrder = 3;
+    halo.renderOrder = this.decalOrder.halo++;
     g.add(halo);
     return g;
   }
@@ -1229,7 +1255,7 @@ export class PlatformKit {
     this.track(mat);
     const mesh = new THREE.Mesh(this.geo(new THREE.PlaneGeometry(w, d)), mat);
     mesh.rotation.x = -Math.PI / 2;
-    mesh.renderOrder = 2;
+    mesh.renderOrder = this.decalOrder.mat++;
     return mesh;
   }
 

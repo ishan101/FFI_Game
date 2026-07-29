@@ -38,6 +38,10 @@ export class CameraRigSystem implements System, CameraRigService {
   private target: THREE.Object3D | null = null;
   /** Kept so `recentre()` can read his velocity outside of `update`. */
   private playerRef: PlayerService | null = null;
+  /** Extra pitch currently being applied to escape an obstruction, damped. */
+  private escapeLift = 0;
+  /** Extra height currently being applied to keep his feet in sight, damped. */
+  private feetLift = 0;
   /** Gameplay colliders near the boy this frame. See `collectNearby`. */
   private readonly nearby: BoxCollider[] = [];
   private orbitYaw = 0;
@@ -137,6 +141,8 @@ export class CameraRigSystem implements System, CameraRigService {
     }
     this.frameAim.set(0, 0, 0);
     this.framePullback = 0;
+    this.escapeLift = 0;
+    this.feetLift = 0;
     this.frameAutoYaw = false;
     this.boomReady = false;
     this.idleLook = 0;
@@ -298,55 +304,58 @@ export class CameraRigSystem implements System, CameraRigService {
      * the meaning of the player's stick — completely untouched. That last point is
      * why this escapes upwards and never sideways.
      */
+    /*
+     * THE ESCAPE IS CONTINUOUS, NOT A CHOICE PER FRAME.
+     *
+     * A play-tester on a phone: "after a few seconds it starts flickering and the
+     * flickering is not stopping." The first version of this searched a ladder of
+     * pitches every frame and jumped straight to whichever rung won — a hard
+     * discontinuity in the camera pose, re-decided from scratch 30-60 times a
+     * second, with no memory and no hysteresis. Any test whose verdict sits near a
+     * boundary (a wall a few centimetres behind the lens, a boy whose walk cycle
+     * moves his hips) then alternates between two rungs, and alternating poses ARE
+     * a flicker. Making the rungs finer, which is what I did last round, made it
+     * more likely rather than less: more rungs, more boundaries to sit on.
+     *
+     * So the ladder only ever computes a TARGET lift now, and the lift itself is a
+     * damped, persistent value. It rises quickly (a buried lens must be escaped
+     * promptly) and falls slowly, which is the hysteresis: a boundary that flips
+     * every frame moves the target, not the camera, and the camera keeps easing
+     * towards whatever the target has averaged out to. Nothing in the pose can step
+     * any more.
+     */
+    let need = 0;
     let bestClear = -1;
-    let seenClear = -1;
-    let accepted = false;
-    _dirBest.set(0, 0, 1);
-    _dirSeen.set(0, 0, 1);
-    for (let i = 0; i < PITCH_ESCAPES.length; i++) {
-      const p2 = clamp(pitch + PITCH_ESCAPES[i], -0.55, PITCH_ESCAPE_MAX);
-      const cp2 = Math.cos(p2);
-      _offset.set(
-        Math.sin(this.orbitYaw) * cp2,
-        Math.sin(p2) + 0.22,
-        Math.cos(this.orbitYaw) * cp2,
-      ).multiplyScalar(this.currentDistance);
-      const want2 = Math.max(CLOSE_BOOM, _offset.length());
-      _dir.copy(_offset).divideScalar(want2);
-      const clear2 = this.clearBoomLength(ctx, want2);
-      _probe.copy(this.smoothTarget).addScaledVector(_dir, clear2);
-      const groundY = terrainOf(ctx)?.height(_probe.x, _probe.z);
-      if (groundY !== undefined && _probe.y < groundY + 0.85) _probe.y = groundY + 0.85;
+    let seenLift = -1;
+    // Nothing solid anywhere near him: there is nothing to escape, so skip the
+    // whole ladder. This is the common case on open snow, and it keeps the cost of
+    // carrying two occlusion tests down to nothing where they cannot fire.
+    const ladder = this.nearby.length > 0 ? PITCH_ESCAPES.length : 1;
+    for (let i = 0; i < ladder; i++) {
+      const lift = PITCH_ESCAPES[i];
+      const clear2 = this.probePose(ctx, pitch, lift);
       const visible = !this.feetHidden(ctx, _probe);
-
-      if (clear2 > bestClear) {
-        bestClear = clear2;
-        _dirBest.copy(_dir);
-      }
-      // Best pose that can actually see him, in case no roomy one can.
-      if (visible && clear2 > seenClear) {
-        seenClear = clear2;
-        _dirSeen.copy(_dir);
-      }
-      // Ideal: room for the lens AND a clear line to his legs.
+      if (clear2 > bestClear) bestClear = clear2;
+      if (visible && seenLift < 0) seenLift = lift;
       if (clear2 >= ESCAPE_MIN_BOOM && visible) {
-        accepted = true;
-        bestClear = clear2;
-        _dirBest.copy(_dir);
+        need = lift;
         break;
       }
+      // Nothing was ideal; the smallest lift that can at least see him will do.
+      need = seenLift >= 0 ? seenLift : lift;
     }
-    // Preference order: roomy and visible, then visible at whatever length, then
-    // simply the roomiest. SEEING him beats framing him nicely — a close
-    // over-the-shoulder view is worse than the authored one and infinitely better
-    // than a screenful of ice with no boy in it.
-    if (!accepted && seenClear > 0) {
-      bestClear = seenClear;
-      _dirBest.copy(_dirSeen);
-    }
+    this.escapeLift = damp(
+      this.escapeLift,
+      need,
+      need > this.escapeLift ? ESCAPE_RISE : ESCAPE_FALL,
+      dt,
+    );
+    if (this.escapeLift < 0.01) this.escapeLift = 0;
+    // The pose that is actually used, built once from the damped lift.
+    const clear = this.probePose(ctx, pitch, this.escapeLift);
     _dir.copy(_dirBest);
+    void bestClear;
     const wanted = Math.max(CLOSE_BOOM, this.currentDistance);
-    const clear = bestClear;
     if (!this.boomReady) {
       this.boom = clear;
       this.boomReady = true;
@@ -384,10 +393,21 @@ export class CameraRigSystem implements System, CameraRigService {
      * sit where geometry hides his feet: lift until the line from the lens to his
      * ankles is clear, or until the allowance runs out.
      */
-    for (let i = 0; i < FEET_LIFT_STEPS; i++) {
-      if (!this.feetHidden(ctx, _pos)) break;
-      _pos.y += FEET_LIFT_STEP;
-    }
+    // Damped, for the same reason the pitch escape is: this used to add up to
+    // 2.1 m of height in hard 0.42 m steps, recomputed from scratch every frame, so
+    // a verdict flipping near a boundary threw the lens two metres up and straight
+    // back down — a flicker all by itself.
+    const needFeet = this.feetHidden(ctx, _pos)
+      ? Math.min(FEET_LIFT_MAX, this.feetLift + FEET_LIFT_STEP)
+      : 0;
+    this.feetLift = damp(
+      this.feetLift,
+      needFeet,
+      needFeet > this.feetLift ? ESCAPE_RISE : ESCAPE_FALL,
+      dt,
+    );
+    if (this.feetLift < 0.01) this.feetLift = 0;
+    _pos.y += this.feetLift;
 
     camera.position.copy(_pos);
 
@@ -555,6 +575,30 @@ export class CameraRigSystem implements System, CameraRigService {
     }
   }
 
+  /**
+   * Build the pose for `pitch + lift`, leaving the direction in `_dirBest` and the
+   * resulting lens position in `_probe`, and return the clear boom length. Used
+   * both to probe the ladder and to build the pose that is finally applied, so the
+   * thing measured and the thing used cannot drift apart.
+   */
+  private probePose(ctx: GameContext, pitch: number, lift: number): number {
+    const p2 = clamp(pitch + lift, -0.55, PITCH_ESCAPE_MAX);
+    const cp2 = Math.cos(p2);
+    _offset.set(
+      Math.sin(this.orbitYaw) * cp2,
+      Math.sin(p2) + 0.22,
+      Math.cos(this.orbitYaw) * cp2,
+    ).multiplyScalar(this.currentDistance);
+    const want = Math.max(CLOSE_BOOM, _offset.length());
+    _dirBest.copy(_offset).divideScalar(want);
+    _dir.copy(_dirBest);
+    const clear = this.clearBoomLength(ctx, want);
+    _probe.copy(this.smoothTarget).addScaledVector(_dirBest, clear);
+    const groundY = terrainOf(ctx)?.height(_probe.x, _probe.z);
+    if (groundY !== undefined && _probe.y < groundY + 0.85) _probe.y = groundY + 0.85;
+    return clear;
+  }
+
   /** Is the line from the lens to his ankles broken by ground or by geometry? */
   private feetHidden(ctx: GameContext, camPos: THREE.Vector3): boolean {
     if (!this.target) return false;
@@ -700,7 +744,6 @@ const _pos = new THREE.Vector3();
 const _look = new THREE.Vector3();
 const _probe = new THREE.Vector3();
 const _dirBest = new THREE.Vector3();
-const _dirSeen = new THREE.Vector3();
 
 /** Pitch offsets tried when the boom is blocked, in radians. First entry is zero:
  *  the authored pitch is always preferred, and the lens only climbs if it has to. */
@@ -729,10 +772,15 @@ const NEAR_RADIUS = 12;
  *  so a crest lip cutting him off at the shin still counts as hidden. */
 const FEET_SIGHT_Y = 0.22;
 const FEET_SAMPLES = 7;
-/** Lift allowance for clearing an occluder, in steps of FEET_LIFT_STEP. Bounded so
- *  a player pinned in a genuine hole gets a raised view rather than a bird's eye. */
-const FEET_LIFT_STEPS = 5;
+/** Lift allowance for clearing an occluder. Bounded so a player pinned in a genuine
+ *  hole gets a raised view rather than a bird's eye. */
+const FEET_LIFT_MAX = 2.1;
 const FEET_LIFT_STEP = 0.42;
+/** How fast the escape lifts, and how slowly it lets go. The asymmetry IS the
+ *  hysteresis that stops a boundary verdict flipping into a flicker: a target that
+ *  alternates every frame averages out into a camera that barely moves. */
+const ESCAPE_RISE = 7;
+const ESCAPE_FALL = 1.3;
 
 /** One-frame movement past which the follow cuts instead of chasing. */
 const TELEPORT_SNAP = 6;

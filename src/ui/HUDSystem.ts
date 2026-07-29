@@ -66,6 +66,7 @@ export class HUDSystem implements System, HUDService {
   private objectiveEl: HTMLElement | null = null;
   private objectiveTextEl: HTMLElement | null = null;
   private objectiveText = '';
+  private objectiveClock = 0;
 
   /* ---------------------------------------------------------------- */
 
@@ -485,7 +486,12 @@ export class HUDSystem implements System, HUDService {
       this.mutePoll = 0.3;
       this.syncMute();
     }
-    this.updateObjective();
+    // 20 Hz is plenty for a navigation marker and cuts the DOM writes to a third.
+    this.objectiveClock -= dt;
+    if (this.objectiveClock <= 0) {
+      this.objectiveClock = 0.05;
+      this.updateObjective();
+    }
   }
 
   /**
@@ -545,9 +551,13 @@ export class HUDSystem implements System, HUDService {
     }
     el.classList.toggle('is-edge', clamped);
 
-    // NDC (-1..1, y up) to percentages of the viewport (y down).
-    el.style.left = `${(nx * 0.5 + 0.5) * 100}%`;
-    el.style.top = `${(0.5 - ny * 0.5) * 100}%`;
+    // NDC (-1..1, y up) to pixels from the centre of the canvas (y down), applied
+    // as a transform so nothing in the HUD has to be laid out again this frame.
+    // Rounded to whole pixels: sub-pixel churn is what makes a promoted layer
+    // re-rasterise on every single frame.
+    const rect = this.ctx.renderer.domElement.getBoundingClientRect();
+    el.style.setProperty('--obj-x', `${Math.round((nx * rect.width) / 2)}px`);
+    el.style.setProperty('--obj-y', `${Math.round((-ny * rect.height) / 2)}px`);
     el.classList.add('is-visible');
 
     const dist = Math.round(player.position.distanceTo(target.position));

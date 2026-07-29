@@ -1801,11 +1801,19 @@ body {
   flex-direction: column;
   align-items: center;
   gap: 3px;
-  transform: translate(-50%, -50%);
+  /* POSITIONED BY TRANSFORM, NOT BY left/top.
+     The first version wrote `left`/`top` as percentages every single frame and
+     declared `will-change: left, top`. That is the worst of both worlds on a phone:
+     will-change promotes the element to its own compositing layer, and animating
+     left/top dirties layout inside that layer 60 times a second, so the layer is
+     re-rasterised every frame. A play-tester on mobile reported the screen starting
+     to flicker after a few seconds and never stopping. Transforms are composited
+     without touching layout, which is the whole point of using them. */
+  transform: translate(-50%, -50%) translate3d(var(--obj-x, 0px), var(--obj-y, 0px), 0);
   opacity: 0;
   transition: opacity 0.25s ease;
   pointer-events: none;
-  will-change: left, top;
+  will-change: transform;
 }
 .hud-objective.is-visible {
   opacity: 0.92;
@@ -1819,6 +1827,7 @@ body {
   border-bottom: 13px solid var(--saffron-lit, #ffb457);
   filter: drop-shadow(0 1px 2px rgba(4, 8, 14, 0.85));
   transform: rotate(var(--obj-rot, 0deg));
+  will-change: transform;
 }
 .hud-objective-text {
   padding: 2px 8px;

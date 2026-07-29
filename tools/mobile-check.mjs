@@ -299,6 +299,129 @@ results.push(await probe('approaching checkpoint 1 (quiz arms on the way)', -74,
 results.push(await probe('past checkpoint 1, into segment 0', -120, 480, false));
 results.push(await probe('approaching checkpoint 2', -224, 480, true));
 
+/**
+ * FLICKER. A play-tester: "after a few seconds it starts flickering and the
+ * flickering is not stopping. This is happening in this version only."
+ *
+ * The signature of a camera oscillating between two poses is a per-frame movement
+ * vector that REVERSES: step one way, step back, over and over, while the
+ * character himself is barely moving. That is what this measures — consecutive
+ * lens movements whose directions oppose each other, with the boy nearly still, so
+ * ordinary camera follow and player motion cannot be mistaken for it.
+ */
+async function flicker(name, x, z) {
+  const r = await page.evaluate(async (o) => {
+    const g = window.__game;
+    const THREE = g.THREE;
+    const player = g.services.need('player');
+    const terrain = g.services.need('terrain');
+    const input = g.input;
+    g.services.need('director').restart();
+    player.teleport(new THREE.Vector3(o.x, terrain.height(o.x, o.z) + 0.4, o.z), Math.PI);
+    g.settle(40, 1 / 60);
+
+    const cam = g.ctx.camera;
+    const prev = cam.position.clone();
+    const step = new THREE.Vector3();
+    const lastStep = new THREE.Vector3();
+    let reversals = 0;
+    let worst = 0;
+    let sumMove = 0;
+    let maxStep = 0;
+    for (let i = 0; i < o.frames; i++) {
+      // Stand still for the first half, then creep forward: the report says it
+      // starts after a few seconds and does not stop, so both matter.
+      // Stand still, then creep forward, then slide ALONG the wall — sliding is
+      // what makes the geometry behind the lens change while the boy barely moves,
+      // and that is when a pose chooser with no hysteresis starts hunting.
+      const phase = i / o.frames;
+      input.setVirtualStick(phase > 0.66 ? 0.5 : 0, phase < 0.33 ? 0 : phase < 0.66 ? 0.35 : 0);
+      // A phone does not deliver 60 Hz. Alternating 30/15 Hz steps also exercise
+      // every damp() in the rig at the frame times it actually sees.
+      g.advance(i % 2 === 0 ? 1 / 30 : 1 / 15, 1);
+      step.copy(cam.position).sub(prev);
+      prev.copy(cam.position);
+      const mag = step.length();
+      if (mag > maxStep) maxStep = mag;
+      sumMove += mag;
+      if (i > 2 && mag > o.minStep && lastStep.length() > o.minStep) {
+        // Opposing consecutive movements = the lens is being pulled two ways.
+        const cos = step.dot(lastStep) / (mag * lastStep.length());
+        if (cos < -0.5) {
+          reversals++;
+          if (mag > worst) worst = mag;
+        }
+      }
+      lastStep.copy(step);
+    }
+    input.setVirtualStick(0, 0);
+    return {
+      reversals,
+      worst: +worst.toFixed(3),
+      avgMove: +(sumMove / o.frames).toFixed(4),
+      maxStep: +maxStep.toFixed(3),
+      frames: o.frames,
+    };
+  }, { x, z, frames: 600, minStep: 0.05 });
+
+  console.log(
+    `  ${name.padEnd(38)} reversals ${String(r.reversals).padStart(4)}/${r.frames}` +
+    `  worst reversal ${r.worst.toFixed(3)} m  largest single jump ${r.maxStep.toFixed(3)} m`,
+  );
+  return r;
+}
+
+/**
+ * The adaptive-resolution governor, driven with synthetic frame times. Each scale
+ * change reallocates the post stack and is plainly visible, so a governor that
+ * hunts between two scales IS a flicker that never stops. The nastiest input is a
+ * cost that sits right on the boundary — which is exactly where a phone running at
+ * 45-55 fps lives.
+ */
+const governor = await page.evaluate(() => {
+  const g = window.__game;
+  const gov = g.governor;
+  if (!gov) return null;
+  const runs = [];
+  for (const profile of [
+    { name: 'steady 21 ms (just over budget)', ms: () => 21 },
+    { name: 'steady 45 ms (a slow phone)', ms: () => 45 },
+    { name: 'on the boundary, 17-24 ms', ms: (i) => 17 + (i % 7) },
+    { name: 'noisy: mostly 14 ms, spikes to 60', ms: (i) => (i % 23 === 0 ? 60 : 14) },
+  ]) {
+    gov.scale = 1;
+    let changes = 0;
+    const seen = [];
+    for (let i = 0; i < 3600; i++) {
+      // Feed the measured cost back: a lower scale really does cost less.
+      const cost = profile.ms(i) * (0.45 + 0.55 * gov.scale);
+      if (gov.update(cost, 1 / 60)) {
+        changes++;
+        if (seen.length < 10) seen.push(+gov.scale.toFixed(2));
+      }
+    }
+    runs.push({ name: profile.name, changes, scale: +gov.scale.toFixed(2), seen });
+  }
+  return runs;
+});
+
+if (governor) {
+  console.log('\nresolution governor over 60 s of synthetic frames (each change is a visible reallocation):');
+  for (const r of governor) {
+    console.log(`  ${r.name.padEnd(36)} ${String(r.changes).padStart(3)} changes, settled at ${r.scale}  ${r.seen.join(' -> ')}`);
+  }
+}
+const govChanges = governor ? Math.max(...governor.map((r) => r.changes)) : 0;
+
+console.log('\ncamera stability (opposing lens movements = flicker):');
+const flickers = [];
+/* Right up against geometry, which is where the boom has to fight for a pose. */
+flickers.push(await flicker('just past checkpoint 1 rampart', -2.4, -99));
+flickers.push(await flicker('against the summit gate wall', 0, -486));
+flickers.push(await flicker('on a step band crest', 0, -120));
+flickers.push(await flicker('open snow (control)', 0, -60));
+const reversals = flickers.reduce((a, r) => a + r.reversals, 0);
+
 /* The objective marker: it is a DOM element driven from the render loop, so the
    only honest check is to read it back out of the document after some play. */
 const marker = await page.evaluate(async () => {
@@ -317,8 +440,8 @@ const marker = await page.evaluate(async () => {
     visible: !!el && el.classList.contains('is-visible'),
     edge: !!el && el.classList.contains('is-edge'),
     text: el ? (el.textContent || '').trim() : '',
-    left: el ? el.style.left : '',
-    top: el ? el.style.top : '',
+    left: el ? el.style.getPropertyValue('--obj-x') : '',
+    top: el ? el.style.getPropertyValue('--obj-y') : '',
   };
 });
 console.log(
@@ -344,6 +467,14 @@ for (const e of errors.slice(0, 4)) console.log(`  ${e}`);
 await browser.close();
 server.kill();
 
+if (govChanges > 8) {
+  console.log(`\nFAIL: the resolution governor changed scale up to ${govChanges} times in 60 s — that is a flickering screen.`);
+  process.exit(1);
+}
+if (reversals > 12) {
+  console.log(`\nFAIL: the camera reversed direction ${reversals} time(s) between consecutive frames — that is the flicker.`);
+  process.exit(1);
+}
 if (!marker.visible) {
   console.log('\nFAIL: the objective marker did not show while the player was off-lane at a rampart.');
   process.exit(1);

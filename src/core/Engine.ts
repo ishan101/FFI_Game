@@ -259,6 +259,15 @@ export class Engine {
       input: this.input,
       /** Shot snippets are authored against the three.js API. */
       THREE,
+      /**
+       * The adaptive-resolution governor, exposed so a harness can drive it with
+       * synthetic frame times. Every scale change reallocates the post stack's
+       * render targets and is visible on screen, so "does it ever hunt between two
+       * scales" is a question worth being able to answer with a test rather than
+       * with an argument — a play-tester reported a phone that started flickering
+       * after a few seconds and never stopped.
+       */
+      governor: this.governor,
       stats: () => ({
         calls: this.ctx.renderer.info.render.calls,
         triangles: this.ctx.renderer.info.render.triangles,
