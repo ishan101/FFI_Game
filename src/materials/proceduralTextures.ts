@@ -362,6 +362,95 @@ export function makeGlintTexture(size: number): THREE.DataTexture {
 }
 
 /* ------------------------------------------------------------------ */
+/* Glacier ice                                                        */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Glacier ice for the gate walls.
+ *
+ * WHY THIS EXISTS. The traversal gate walls and the checkpoint rampart used a
+ * flat `MeshStandardMaterial({ color: 0x9dc6de })` with no maps at all. A 4.4 m
+ * wall of untextured pale blue has no scale cues in it whatsoever, and a
+ * play-tester photographed one and reported that the character had "become very
+ * small and the obstacle very large" — which is exactly what a featureless
+ * surface does: with no grain to measure it against, the eye reads it as a much
+ * bigger object much further away. Texture *is* the scale cue.
+ *
+ * The three features that make ice read as ice at 2-8 m:
+ *   - shear planes: near-vertical bands of alternating clarity, the frozen record
+ *     of the glacier folding. These give the wall a vertical grain.
+ *   - bubble clouds: milky patches of trapped air, the reason glacier ice is
+ *     white rather than clear.
+ *   - fracture jointing: widely spaced, narrow, deep cracks.
+ *
+ * Tone is authored in sRGB (the albedo is flagged SRGBColorSpace). Sunlit
+ * glacier ice measures 30-45% linear reflectance, i.e. sRGB 0.58-0.68 — dimmer
+ * than the 90% snow around it, which is what makes it read as blue ice next to a
+ * white cornice rather than as dirty snow.
+ */
+export function makeIceTextures(
+  size: number,
+  anisotropy: number,
+): { albedo: THREE.DataTexture; normal: THREE.DataTexture } {
+  const n = new Simplex(4409);
+  const period = 4;
+
+  // Shear planes. Frequency is deliberately anisotropic: 3.1 across x against
+  // 0.35 along y, so the bands run up the wall face rather than making a plaid.
+  const shear = bakeField(size, period, (x, y) => {
+    const warp = fbm2(n, x * 0.35, y * 0.55 + 9, { octaves: 2 }) * 0.5;
+    return Math.sin((x + warp) * Math.PI * 3.1) * 0.5 + 0.5;
+  });
+
+  // Trapped-air clouds: large, soft, and only covering part of the surface, so
+  // there are still panes of clear blue between them.
+  const bubbles = bakeField(size, period, (x, y) =>
+    saturate(fbm2(n, x * 1.5 + 3, y * 1.5 - 7, { octaves: 4 }) * 1.5 + 0.45),
+  );
+
+  // Jointing: worley edges, sparse and narrow (see makeRockTextures for why a
+  // high cell count turns into a honeycomb instead of fractures).
+  const joints = bakeField(size, period, (x, y) => {
+    const w = worley2(x * 0.95 + 11, y * 0.95, 37);
+    return 1 - smoothstep(0, 0.055, w);
+  });
+
+  const albedoData = new Uint8Array(size * size * 4);
+  const height = new Float32Array(size * size);
+  for (let i = 0; i < size * size; i++) {
+    const s = shear[i];
+    const b = bubbles[i];
+    const j = joints[i];
+    // Clear ice is the darker, bluer end; bubble-rich ice is the pale end.
+    const tone = 0.58 + b * 0.1 + s * 0.035;
+    // Joints lose some sky but are not black holes — the same mistake the rock
+    // texture documents at length.
+    const shade = 1 - j * 0.22;
+    const base = tone * shade;
+    // Blue cast rises as the ice gets clearer: absorption is a path-length
+    // effect, so it is strongest exactly where there are no bubbles to scatter
+    // the light straight back out.
+    const blue = 1 + (1 - b) * 0.085;
+    albedoData[i * 4] = byte(base * (1 - (1 - b) * 0.075));
+    albedoData[i * 4 + 1] = byte(base * (1 + (1 - b) * 0.012));
+    albedoData[i * 4 + 2] = byte(base * blue);
+    // Alpha carries roughness: bubble-rich ice is matte, clear ice is glassy.
+    albedoData[i * 4 + 3] = byte(0.14 + b * 0.34 + j * 0.2);
+    // Relief: shear planes stand proud where the ice is harder, joints cut in.
+    height[i] = s * 0.9 + b * 0.35 - j * 0.5;
+  }
+
+  const normalData = new Uint8Array(size * size * 4);
+  for (let i = 0; i < size * size; i++) normalData[i * 4 + 2] = 255;
+  gradientTo(normalData, 4, 0, height, size, size * 0.075);
+
+  return {
+    albedo: makeTexture(albedoData, size, anisotropy, true),
+    normal: makeTexture(normalData, size, anisotropy),
+  };
+}
+
+/* ------------------------------------------------------------------ */
 /* Rock                                                              */
 /* ------------------------------------------------------------------ */
 

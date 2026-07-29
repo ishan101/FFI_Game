@@ -25,9 +25,13 @@
 import * as THREE from 'three';
 import { mulberry32 } from '../core/noise';
 import type { QualitySettings } from '../core/types';
-import { makeRockTextures, makeWoodTexture } from '../materials/proceduralTextures';
+import {
+  makeIceTextures,
+  makeRockTextures,
+  makeWoodTexture,
+} from '../materials/proceduralTextures';
 import type { PlatformKind } from './layout';
-import { BOARD_GAIN, makeChevronTexture, makePennantTexture } from './signage';
+import { BOARD_GAIN, makePennantTexture, makeRoutePaintTexture } from './signage';
 
 /** One block of a traversal band wall, in world x/y with z local to the band. */
 export interface WallBlock {
@@ -37,6 +41,11 @@ export interface WallBlock {
   top: number;
   /** World y of the deepest point the body needs to reach. */
   bottom: number;
+  /** Ground level on the approach side, when the caller knows it. Drift banking
+   *  needs the real snow line: `bottom` runs several metres underground, so
+   *  anything measured from it ends up buried. */
+  groundFront?: number;
+  groundMin?: number;
 }
 
 /* ------------------------------------------------------------------ */
@@ -146,8 +155,40 @@ function boxSoup(
   return g;
 }
 
-/** How far either side of the route line an obstacle carries its chevrons. */
-const CHEVRON_HALF_X = 8.5;
+/**
+ * How far either side of the route line a STEP band carries its route paint.
+ *
+ * Was 8.5 m, with a 1.15 m-tall course: a 17 m-wide striped panel on a wall that
+ * is only 1.2-1.45 m tall, i.e. the marking WAS the obstacle. A capture of the
+ * segment-2 approach showed two of them spanning the gully like roadworks
+ * hoarding. 3.2 m matches the width of the landing mat on the crest, so the paint
+ * marks the crossing and nothing else.
+ */
+const CHEVRON_HALF_X = 2.1;
+/** Height of the paint flash on a step band: a lip stripe under the cornice, not
+ *  a clad face. */
+const STEP_MARK_H = 0.26;
+/** Width of the vertical jamb stripe on each side of an opening. */
+const JAMB_W = 0.42;
+/** Beyond this |x| a band's crest is scenery rather than gameplay, and gets
+ *  broken rock/ice standing on it. Inside it the crest stays clean, which is what
+ *  makes the crossing line read at a glance. */
+const FLANK_ROUGH_X = 6.5;
+/** How far a portal tower stands proud of the crest it flanks. The whole point
+ *  is that the marker is TALLER than the wall — every previous cue (2.3 m wands,
+ *  a mat lying on the plug, a signpost off to the side) was shorter than it and
+ *  therefore invisible from the approach. */
+const PORTAL_OVERSHOOT = 1.9;
+/** Tallest a drift bank may stand above the snow at the foot of a wall. Well
+ *  under the shallowest authored step-up (1.0 m), so it can never turn into a
+ *  free half-step that shortens a climb. */
+const DRIFT_MAX_H = 0.4;
+/**
+ * Metres of wall per texture tile on a band body. Was 2.4, which put four courses
+ * of rock strata on a 4.4 m wall and read as breeze block; 4.2 gives strata at
+ * roughly the scale the terrain cliffs use, so the wall reads as cut mountain.
+ */
+const WALL_UV_TILE = 4.2;
 
 /**
  * The chevron plates on the approach face of a band, clipped to the middle of the
@@ -167,6 +208,154 @@ function markedFaces(
     if (x1 - x0 <= 0.05) continue;
     const h = Math.min(height, Math.max(0.3, b.top - b.bottom - drop));
     out.push({ x0, x1, y0: b.top - drop - h, y1: b.top - drop, z0: t, z1: t + 0.05 });
+  }
+  return out;
+}
+
+/**
+ * Vertical jamb stripes hugging both sides of every opening: the doorframe. A
+ * horizontal course alone reads as "danger, wall"; a pair of verticals framing a
+ * gap reads as "through here", and it survives being seen edge-on from 40 m
+ * where a horizontal band is one pixel tall.
+ */
+function jambFaces(
+  blocks: ReadonlyArray<WallBlock>,
+  openings: ReadonlyArray<{ x0: number; x1: number }>,
+  t: number,
+  capH: number,
+  maxH: number,
+): Array<{ x0: number; x1: number; y0: number; y1: number; z0: number; z1: number }> {
+  const out: Array<{ x0: number; x1: number; y0: number; y1: number; z0: number; z1: number }> = [];
+  for (const o of openings) {
+    for (const [x0, x1] of [
+      [o.x0 - JAMB_W, o.x0],
+      [o.x1, o.x1 + JAMB_W],
+    ]) {
+      // Height comes from whichever block actually stands there, so the stripe
+      // never floats off a wall whose crest is tracking the ground.
+      const mid = (x0 + x1) / 2;
+      const b = blocks.find((k) => mid >= k.x0 && mid <= k.x1);
+      if (!b) continue;
+      const top = b.top - capH;
+      const h = Math.min(maxH, Math.max(0.4, b.top - b.bottom - capH));
+      out.push({ x0, x1, y0: top - h, y1: top, z0: t, z1: t + 0.06 });
+    }
+  }
+  return out;
+}
+
+/**
+ * Rescale a geometry's 0..1 UVs to metres/`tile`, so a tiling texture keeps a
+ * constant world-space size instead of stretching to fit whatever box it is on.
+ * Sized off the two dominant faces (the ±Z ones a wall is read from); the side
+ * faces end up slightly anisotropic, which nothing can see on a 3 m-thick wall.
+ */
+function uvToMetres(g: THREE.BufferGeometry, w: number, h: number, tile: number): THREE.BufferGeometry {
+  const uv = g.attributes.uv as THREE.BufferAttribute | undefined;
+  if (!uv) return g;
+  const su = w / tile;
+  const sv = h / tile;
+  for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) * su, uv.getY(i) * sv);
+  uv.needsUpdate = true;
+  return g;
+}
+
+/**
+ * Jagged crown blocks standing on the crest of a band, out on the flanks only.
+ *
+ * A band has to be a continuous wall across the whole 68 m gully or the player
+ * walks round it — that is settled. What is NOT settled is that it has to LOOK
+ * like a fence, and a capture of the segment-2 approach showed exactly that: two
+ * ruler-flat crests running to the horizon on both sides. Broken rock and ice
+ * standing proud of the crest turns the same collider into a natural ridge, and
+ * because it is only added past `minX` the crossing zone stays clean and obvious
+ * by contrast. Nothing here is landable: it sits above a crest that is either
+ * already unjumpable (gate bands) or out on the flanks where nobody crosses.
+ */
+function crownBoxes(
+  blocks: ReadonlyArray<WallBlock>,
+  t: number,
+  seed: number,
+  minX: number,
+  maxRise: number,
+): Array<{ x0: number; x1: number; y0: number; y1: number; z0: number; z1: number }> {
+  const out: Array<{ x0: number; x1: number; y0: number; y1: number; z0: number; z1: number }> = [];
+  const rand = mulberry32(seed);
+  for (const b of blocks) {
+    const w = b.x1 - b.x0;
+    if (w < 0.8) continue;
+    const mid = (b.x0 + b.x1) / 2;
+    if (Math.abs(mid) < minX) continue;
+    // Taller the further out: the gully walls close in, and the ridge should
+    // read as rising into them rather than stopping dead.
+    const reach = Math.min(1, (Math.abs(mid) - minX) / 26);
+    const n = Math.max(1, Math.round(w / 2.6));
+    for (let i = 0; i < n; i++) {
+      const cx = b.x0 + ((i + 0.5) * w) / n + (rand() - 0.5) * 0.4;
+      const cw = Math.min(w * 0.9, 0.9 + rand() * 1.5);
+      const h = (0.35 + rand() * maxRise) * (0.5 + reach);
+      const dz = (rand() - 0.5) * t * 0.5;
+      const halfD = t * (0.55 + rand() * 0.35);
+      out.push({
+        x0: Math.max(b.x0 - 0.1, cx - cw / 2),
+        x1: Math.min(b.x1 + 0.1, cx + cw / 2),
+        // Overlap the crest so there is never a seam of daylight under a crown.
+        y0: b.top - 0.35,
+        y1: b.top + h,
+        z0: dz - halfD,
+        z1: dz + halfD,
+      });
+    }
+  }
+  return out;
+}
+
+/**
+ * Snow drifted up against the approach face of a band, in uneven scallops.
+ *
+ * Purely cosmetic, and it is the cheapest realism win available here: a wall that
+ * meets the snowfield on a perfectly straight line reads as a panel someone
+ * carried up the mountain, and one with drift banked against it reads as part of
+ * the mountain. Kept below `DRIFT_MAX_H` so it can never become a step that
+ * shortens the climb, and skipped across the openings so it cannot foul a
+ * crossing or hide a plug.
+ */
+function driftBoxes(
+  blocks: ReadonlyArray<WallBlock>,
+  openings: ReadonlyArray<{ x0: number; x1: number }>,
+  t: number,
+  seed: number,
+): Array<{ x0: number; x1: number; y0: number; y1: number; z0: number; z1: number }> {
+  const out: Array<{ x0: number; x1: number; y0: number; y1: number; z0: number; z1: number }> = [];
+  const rand = mulberry32(seed);
+  for (const b of blocks) {
+    const w = b.x1 - b.x0;
+    if (w < 0.5) continue;
+    // Measured off the real snow line, not off `bottom` (which is metres down).
+    const snow = b.groundFront ?? b.groundMin ?? b.top - 1.2;
+    const foot = snow - 0.5;
+    const n = Math.max(1, Math.round(w / 1.8));
+    for (let i = 0; i < n; i++) {
+      const x0 = b.x0 + (i * w) / n;
+      const x1 = b.x0 + ((i + 1) * w) / n;
+      const mid = (x0 + x1) / 2;
+      // Never in front of a crossing.
+      let clear = true;
+      for (const o of openings) {
+        if (mid > o.x0 - 1.2 && mid < o.x1 + 1.2) clear = false;
+      }
+      if (!clear) continue;
+      const h = 0.24 + rand() * DRIFT_MAX_H;
+      const reach = 0.45 + rand() * 0.8;
+      out.push({
+        x0,
+        x1,
+        y0: foot,
+        y1: Math.min(b.top - 0.25, snow + h),
+        z0: t - 0.05,
+        z1: t + reach,
+      });
+    }
   }
   return out;
 }
@@ -213,11 +402,18 @@ export class PlatformKit {
   readonly rope: THREE.MeshStandardMaterial;
   readonly metal: THREE.MeshStandardMaterial;
   readonly cloth: THREE.MeshStandardMaterial;
-  /** Saffron chevron course painted on the approach face of every obstacle. */
-  readonly chevron: THREE.MeshStandardMaterial;
+  /** Hand-daubed saffron route paint: the marking on a crossing point. Replaced
+   *  a black-and-saffron chevron course that read as motorway hoarding — see
+   *  makeRoutePaintTexture. */
+  readonly routeMark: THREE.MeshStandardMaterial;
+  /** Self-illuminated brass: portal lanterns, so a crossing point reads even
+   *  when the wall it pierces is in shadow. */
+  readonly lantern: THREE.MeshStandardMaterial;
 
   private pennant: THREE.Texture;
   private glowTex: THREE.Texture;
+  private shaftTex?: THREE.Texture;
+  private ribbonTex?: THREE.Texture;
   private readonly lowTier: boolean;
 
   constructor(quality: QualitySettings) {
@@ -246,13 +442,23 @@ export class PlatformKit {
       metalness: 0.02,
     });
 
+    // ICE IS TEXTURED, and it has to be. This used to be a bare colour, and a
+    // 4.4 m gate wall of flat pale blue gave the eye nothing to measure itself
+    // against: a play-tester photographed one and read it as a colossal wall
+    // beside a tiny boy. Shear planes and bubble clouds at world scale are the
+    // scale cue. `flatShading` is dropped with the maps arriving — faceted
+    // shading on top of a normal map fights it and flattens the grain out again.
+    const iceTex = makeIceTextures(texSize, aniso);
+    this.track(iceTex.albedo, iceTex.normal);
     this.ice = new THREE.MeshStandardMaterial({
-      color: 0x9dc6de,
-      roughness: 0.17,
+      map: iceTex.albedo,
+      normalMap: iceTex.normal,
+      normalScale: new THREE.Vector2(0.7, 0.7),
+      color: 0xbfdcea,
+      roughness: 0.22,
       metalness: 0.04,
       emissive: 0x0a1b26,
-      emissiveIntensity: 0.5,
-      flatShading: true,
+      emissiveIntensity: 0.45,
     });
 
     this.snow = new THREE.MeshStandardMaterial({
@@ -287,21 +493,31 @@ export class PlatformKit {
       alphaTest: 0.4,
     });
 
-    const chevronTex = makeChevronTexture(aniso);
-    this.chevron = new THREE.MeshStandardMaterial({
+    const chevronTex = makeRoutePaintTexture(aniso);
+    this.routeMark = new THREE.MeshStandardMaterial({
       map: chevronTex,
       roughness: 0.6,
       metalness: 0,
       // A touch of self-illumination so the direction cue survives a shadowed
       // face and a white sky, without reading as a glowing decal.
-      emissive: 0x2a1400,
-      emissiveIntensity: 0.7,
+      // Just enough self-illumination to survive a shadowed face and a white sky.
+      // Any more and the bloom pass turns a painted flash into a glowing panel.
+      emissive: 0x1c0d00,
+      emissiveIntensity: 0.4,
+    });
+
+    this.lantern = new THREE.MeshStandardMaterial({
+      color: 0x2a1c0c,
+      emissive: 0xffc061,
+      emissiveIntensity: 2.6,
+      roughness: 0.4,
+      metalness: 0.3,
     });
 
     this.glowTex = makeRadialGlowTexture();
     this.track(this.pennant, this.glowTex, chevronTex);
     this.track(this.stone, this.ice, this.snow, this.timber, this.rope, this.metal, this.cloth,
-      this.chevron);
+      this.routeMark, this.lantern);
   }
 
   private track(...items: Array<{ dispose(): void }>): void {
@@ -666,7 +882,7 @@ export class PlatformKit {
       });
     }
 
-    const body = new THREE.Mesh(this.geo(boxSoup(bodies, 2.4)), this.bodyMaterial(kind));
+    const body = new THREE.Mesh(this.geo(boxSoup(bodies, WALL_UV_TILE)), this.bodyMaterial(kind));
     body.castShadow = body.receiveShadow = true;
     g.add(body);
 
@@ -674,16 +890,32 @@ export class PlatformKit {
     cap.castShadow = cap.receiveShadow = true;
     g.add(cap);
 
+    // Drift banked against the foot, same reasoning as the gate wall.
+    const drift = driftBoxes(blocks, [], t, seed + 653);
+    if (drift.length > 0) {
+      const skirt = new THREE.Mesh(this.geo(boxSoup(drift, 2.6)), this.snow);
+      skirt.castShadow = skirt.receiveShadow = true;
+      g.add(skirt);
+    }
+
     // Chevron course on the approach face, hugging the crest — but ONLY across
     // the middle of the corridor. Painting all 80 m of wall turned the whole
     // mountainside into orange zigzags at distance and said nothing about where
     // to cross; a marked strip on the route line says "cross HERE".
     const chevrons = new THREE.Mesh(
-      this.geo(boxSoup(markedFaces(blocks, t, capH, 1.15), 1.6)),
-      this.chevron,
+      this.geo(boxSoup(markedFaces(blocks, t, capH, STEP_MARK_H), 1.1)),
+      this.routeMark,
     );
     chevrons.receiveShadow = true;
     g.add(chevrons);
+
+    // Broken ridge out on the flanks, clean snow on the crossing line.
+    const crown = crownBoxes(blocks, t, seed + 401, FLANK_ROUGH_X, 1.5);
+    if (crown.length > 0) {
+      const rocks = new THREE.Mesh(this.geo(boxSoup(crown, 2.2)), this.bodyMaterial(kind));
+      rocks.castShadow = rocks.receiveShadow = true;
+      g.add(rocks);
+    }
 
     return g;
   }
@@ -698,6 +930,7 @@ export class PlatformKit {
     depth: number,
     kind: PlatformKind,
     seed: number,
+    openings: ReadonlyArray<{ x0: number; x1: number }> = [],
   ): THREE.Group {
     const g = new THREE.Group();
     if (blocks.length === 0) return g;
@@ -719,24 +952,49 @@ export class PlatformKit {
         z1: t + 0.14,
       });
     }
-    const body = new THREE.Mesh(this.geo(boxSoup(bodies, 2.4)), this.bodyMaterial(kind));
+    const body = new THREE.Mesh(this.geo(boxSoup(bodies, WALL_UV_TILE)), this.bodyMaterial(kind));
     body.castShadow = body.receiveShadow = true;
     g.add(body);
     const cap = new THREE.Mesh(this.geo(boxSoup(caps, 1.6)), this.snow);
     cap.castShadow = cap.receiveShadow = true;
     g.add(cap);
 
-    // Warning course on the approach face: chevrons here too, but low down at the
-    // height the player can actually reach, and only either side of the openings.
-    g.add(new THREE.Mesh(
-      this.geo(boxSoup(markedFaces(blocks, t, capH + 1.6, 1.0), 1.6)),
-      this.chevron,
-    ));
+    // Wind-blown drift banked against the foot of the wall. Without it the wall
+    // meets the snow on a dead straight line and reads as a fence panel dropped
+    // on the mountain; with it, it reads as something the mountain has drifted up
+    // against. Skipped inside the openings so it never fouls a crossing.
+    const drift = driftBoxes(blocks, openings, t, seed + 887);
+    if (drift.length > 0) {
+      const skirt = new THREE.Mesh(this.geo(boxSoup(drift, 2.6)), this.snow);
+      skirt.castShadow = skirt.receiveShadow = true;
+      g.add(skirt);
+    }
+
+    // Marking on the approach face. A gate wall gets JAMBS ONLY — two vertical
+    // flashes of route paint framing each opening, i.e. a doorframe. It used to
+    // get a horizontal warning course as well, and between the two the wall read
+    // as a barricade with stripes rather than a wall with a way through it. The
+    // horizontal cue's job (be visible from the approach) is done far better by
+    // the portal towers and the light column, which stand ABOVE the crest.
+    // A wall with no openings at all keeps a single course, low down, as pure
+    // "this is not a ledge" signage.
+    const marks = jambFaces(blocks, openings, t, capH, 4.0);
+    g.add(new THREE.Mesh(this.geo(boxSoup(marks, 1.1)), this.routeMark));
+
+    // Broken ice standing on the crest, everywhere except right beside the
+    // openings — the contrast is what makes an opening findable.
+    const crown = crownBoxes(blocks, t, seed + 613, FLANK_ROUGH_X, 1.9);
+    if (crown.length > 0) {
+      const rocks = new THREE.Mesh(this.geo(boxSoup(crown, 2.2)), this.bodyMaterial(kind));
+      rocks.castShadow = rocks.receiveShadow = true;
+      g.add(rocks);
+    }
 
     if (!this.lowTier) {
       const cone = this.geo(new THREE.ConeGeometry(0.42, 1.4, 4));
       for (const b of blocks) {
         const w = b.x1 - b.x0;
+        if (Math.abs((b.x0 + b.x1) / 2) < FLANK_ROUGH_X * 0.5) continue;
         const n = Math.max(1, Math.min(4, Math.round(w / 2.4)));
         for (let i = 0; i < n; i++) {
           const m = new THREE.Mesh(cone, this.ice);
@@ -754,6 +1012,236 @@ export class PlatformKit {
     }
 
     return g;
+  }
+
+  /* ---------------------------------------------------------------- */
+  /* Finding the way through                                           */
+  /* ---------------------------------------------------------------- */
+
+  /**
+   * THE GATE PORTAL — the fix for "the obstacle can't be jumped on".
+   *
+   * A gate band is a 68 m wall with one to three 2.6-3.6 m openings in it. That
+   * is a sound shape (it is the only shape a play-test has ever proved
+   * unavoidable) but it has a hard failure mode: a player who walks up to the
+   * wall anywhere other than a lane sees a blank face taller than he can jump and
+   * concludes the game is broken. Everything the level had to say otherwise —
+   * 2.3 m route wands, a landing mat lying flat on a plug top, a signpost 11 m off
+   * to the side — is SHORTER than the wall and invisible against it.
+   *
+   * So each opening gets a portal that is TALLER than the wall it pierces:
+   *   - two buttress towers standing 1.9 m proud of the crest, framing the gap,
+   *   - a lantern on each tower, self-illuminated so it survives a shadowed face,
+   *   - prayer-flag streamers strung between them, which flutter in the wind and
+   *     are the one thing on a snow mountain that catches the eye at any distance,
+   *   - a soft column of light rising out of the opening, visible over the wall
+   *     from anywhere in the corridor.
+   *
+   * Local space: origin on the snow at the centre of the opening, +Z towards the
+   * approaching player. `crest` is the wall's crest height above that origin.
+   */
+  makeGatePortal(openW: number, crest: number, depth: number, seed: number): THREE.Group {
+    const g = new THREE.Group();
+    const rand = mulberry32(seed);
+    const towerH = crest + PORTAL_OVERSHOOT;
+    const towerW = 0.82;
+    const hx = openW / 2 + towerW / 2 + 0.12;
+
+    for (const s of [-1, 1]) {
+      // Rock buttress, tapered so it reads as masonry rather than as a post.
+      const tower = new THREE.Mesh(
+        this.geo(taperedPrism(towerW, Math.min(depth + 0.5, 1.5), towerH, 0.72)),
+        this.stone,
+      );
+      tower.position.set(s * hx, towerH, 0);
+      tower.castShadow = tower.receiveShadow = true;
+      g.add(tower);
+
+      // Snow cap on the tower head.
+      const cap = new THREE.Mesh(
+        this.geo(crustBox(towerW + 0.14, 0.22, Math.min(depth + 0.6, 1.6), seed + 3, 0.08, 3)),
+        this.snow,
+      );
+      cap.position.set(s * hx, towerH + 0.22, 0);
+      cap.castShadow = true;
+      g.add(cap);
+
+      // Lantern: emissive, so the portal still reads when the wall is in shadow.
+      const lantern = new THREE.Mesh(this.geo(new THREE.OctahedronGeometry(0.2, 0)), this.lantern);
+      lantern.position.set(s * hx, towerH + 0.52, 0.06);
+      g.add(lantern);
+
+      const halo = new THREE.Mesh(this.geo(new THREE.PlaneGeometry(1.5, 1.5)), this.haloMaterial());
+      halo.position.copy(lantern.position);
+      halo.position.z += 0.12;
+      halo.renderOrder = 3;
+      g.add(halo);
+    }
+
+    // Streamers between the towers. ONE card with the pennant texture tiled
+    // across it, not one mesh per flag: at seven flags a portal and ten portals in
+    // the run that was 70 draw calls of bunting, which is most of a mobile frame's
+    // budget spent on decoration.
+    const span = hx * 2;
+    const bunting = new THREE.Mesh(
+      this.geo(new THREE.PlaneGeometry(span, 0.26)),
+      this.buntingMaterial(Math.max(3, Math.round(span / 0.62))),
+    );
+    bunting.position.set(0, towerH + 0.3, 0.08);
+    g.add(bunting);
+    // A token of sag, so the line is not a ruler: the card is tipped slightly.
+    bunting.rotation.z = (rand() - 0.5) * 0.04;
+
+    // The light column. Additive and depth-tested but not depth-writing, so it
+    // never occludes the geometry the player is trying to read.
+    const shaft = new THREE.Mesh(
+      this.geo(new THREE.CylinderGeometry(openW * 0.34, openW * 0.46, towerH + 5.5, 10, 1, true)),
+      this.shaftMaterial(),
+    );
+    shaft.position.y = (towerH + 5.5) / 2;
+    shaft.renderOrder = 2;
+    g.add(shaft);
+
+    return g;
+  }
+
+  /**
+   * A warm ribbon lying on the snow, threading from the corridor centre to a
+   * crossing point. Breadcrumbs: the player follows it laterally to the lane
+   * instead of walking into the wall and giving up.
+   *
+   * `pts` are world-space, already sitting on the terrain; the ribbon is welded
+   * into one geometry and one draw call.
+   */
+  makeRouteRibbon(pts: ReadonlyArray<THREE.Vector3>, width = 0.9): THREE.Mesh | null {
+    if (pts.length < 2) return null;
+    const pos: number[] = [];
+    const uv: number[] = [];
+    const nor: number[] = [];
+    let run = 0;
+    for (let i = 0; i < pts.length - 1; i++) {
+      const a = pts[i];
+      const b = pts[i + 1];
+      const dx = b.x - a.x;
+      const dz = b.z - a.z;
+      const len = Math.hypot(dx, dz);
+      if (len < 1e-4) continue;
+      // Perpendicular in the ground plane.
+      const px = (-dz / len) * (width / 2);
+      const pz = (dx / len) * (width / 2);
+      const v0 = run / width;
+      const v1 = (run + len) / width;
+      run += len;
+      const y = 0.045;
+      pos.push(
+        a.x - px, a.y + y, a.z - pz, a.x + px, a.y + y, a.z + pz, b.x + px, b.y + y, b.z + pz,
+        a.x - px, a.y + y, a.z - pz, b.x + px, b.y + y, b.z + pz, b.x - px, b.y + y, b.z - pz,
+      );
+      uv.push(0, v0, 1, v0, 1, v1, 0, v0, 1, v1, 0, v1);
+      for (let k = 0; k < 6; k++) nor.push(0, 1, 0);
+    }
+    if (pos.length === 0) return null;
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+    geo.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
+    geo.computeBoundingSphere();
+    this.geo(geo);
+    const mesh = new THREE.Mesh(geo, this.ribbonMaterial());
+    mesh.renderOrder = 2;
+    return mesh;
+  }
+
+  /**
+   * A lantern head: emissive body plus an additive halo card. Shared by the gate
+   * portals and the route wands so "warm light means the route goes here" is one
+   * language learned once, whatever the obstacle.
+   */
+  makeLantern(scale = 1): THREE.Group {
+    const g = new THREE.Group();
+    const body = new THREE.Mesh(
+      this.geo(new THREE.OctahedronGeometry(0.12 * scale, 0)),
+      this.lantern,
+    );
+    g.add(body);
+    const halo = new THREE.Mesh(
+      this.geo(new THREE.PlaneGeometry(0.8 * scale, 0.8 * scale)),
+      this.haloMaterial(),
+    );
+    halo.position.z = 0.1;
+    halo.renderOrder = 3;
+    g.add(halo);
+    return g;
+  }
+
+  /** Pennant cloth with the flag tiled `n` times across, for a bunting card. */
+  private buntingMaterial(n: number): THREE.MeshStandardMaterial {
+    const tex = this.pennant.clone();
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.repeat.set(n, 1);
+    tex.needsUpdate = true;
+    const m = new THREE.MeshStandardMaterial({
+      map: tex,
+      side: THREE.DoubleSide,
+      roughness: 0.8,
+      transparent: true,
+      alphaTest: 0.4,
+    });
+    this.track(tex, m);
+    return m;
+  }
+
+  private haloMaterial(): THREE.MeshBasicMaterial {
+    const m = new THREE.MeshBasicMaterial({
+      map: this.glowTex,
+      color: 0xffc978,
+      transparent: true,
+      // 0.62 with a 1 m card put a blinding diamond in the foreground whenever the
+      // player stood next to a route wand. The lantern has to read from 40 m, not
+      // dominate from 2 m.
+      opacity: 0.4,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    this.track(m);
+    return m;
+  }
+
+  private shaftMaterial(): THREE.MeshBasicMaterial {
+    if (!this.shaftTex) {
+      this.shaftTex = makeShaftTexture();
+      this.track(this.shaftTex);
+    }
+    const m = new THREE.MeshBasicMaterial({
+      map: this.shaftTex,
+      color: 0xffd08a,
+      transparent: true,
+      opacity: 0.3,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    this.track(m);
+    return m;
+  }
+
+  private ribbonMaterial(): THREE.MeshBasicMaterial {
+    if (!this.ribbonTex) {
+      this.ribbonTex = makeRibbonTexture();
+      this.track(this.ribbonTex);
+    }
+    const m = new THREE.MeshBasicMaterial({
+      map: this.ribbonTex,
+      color: 0xffb768,
+      transparent: true,
+      opacity: 0.5,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    this.track(m);
+    return m;
   }
 
   /** Additive landing mat lying on a crest: the same "you can land here" cue the
@@ -842,10 +1330,16 @@ export class PlatformKit {
     const segs = Math.max(2, Math.min(10, Math.round(w / 1.4)));
     const capH = 0.3;
 
-    const body = new THREE.Mesh(
-      this.geo(crustBox(w, Math.max(0.8, h - capH), d, seed + 1, 0.34, segs)),
-      this.ice,
+    // UVs come out of BoxGeometry as 0..1 per face, which would stretch one tile
+    // of ice over a 7 x 12 m block and hand back exactly the flat, scale-free
+    // surface the texture exists to remove. Remap to metres.
+    const bodyGeo = uvToMetres(
+      crustBox(w, Math.max(0.8, h - capH), d, seed + 1, 0.34, segs),
+      w,
+      Math.max(0.8, h - capH),
+      2.6,
     );
+    const body = new THREE.Mesh(this.geo(bodyGeo), this.ice);
     body.position.y = -capH;
     body.castShadow = body.receiveShadow = true;
     g.add(body);
@@ -1093,6 +1587,58 @@ function makeRadialGlowTexture(size = 128): THREE.CanvasTexture {
   g.fillStyle = grad;
   g.fillRect(0, 0, size, size);
   const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+
+/**
+ * Vertical falloff for a portal's light column: bright at the snow, gone by the
+ * top, and feathered at both edges across u so the cylinder has no visible seam
+ * or hard silhouette.
+ */
+function makeShaftTexture(size = 64): THREE.CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = c.height = size;
+  const g = c.getContext('2d');
+  if (!g) throw new Error('[platformKit] 2d canvas context unavailable');
+  for (let y = 0; y < size; y++) {
+    // v = 0 is the bottom of the cylinder once flipY is applied.
+    const v = 1 - y / (size - 1);
+    const fade = Math.pow(1 - v, 2.1);
+    for (let x = 0; x < size; x++) {
+      const u = x / (size - 1);
+      // Edge feather: sin gives a soft limb on both sides of the tube.
+      const edge = Math.pow(Math.sin(u * Math.PI), 0.55);
+      const a = fade * edge * 0.9;
+      g.fillStyle = `rgba(255,236,208,${a.toFixed(3)})`;
+      g.fillRect(x, y, 1, 1);
+    }
+  }
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+
+/** Dashed breadcrumb ribbon: bright dashes along v, feathered across u. */
+function makeRibbonTexture(size = 64): THREE.CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = c.height = size;
+  const g = c.getContext('2d');
+  if (!g) throw new Error('[platformKit] 2d canvas context unavailable');
+  for (let y = 0; y < size; y++) {
+    const v = y / (size - 1);
+    // Two dashes per texture tile, i.e. two per `width` metres of ribbon.
+    const dash = Math.pow(Math.max(0, Math.sin(v * Math.PI * 2)), 1.4);
+    for (let x = 0; x < size; x++) {
+      const u = x / (size - 1);
+      const edge = Math.pow(Math.sin(u * Math.PI), 0.7);
+      const a = dash * edge * 0.95;
+      g.fillStyle = `rgba(255,214,158,${a.toFixed(3)})`;
+      g.fillRect(x, y, 1, 1);
+    }
+  }
+  const t = new THREE.CanvasTexture(c);
+  t.wrapT = THREE.RepeatWrapping;
   t.colorSpace = THREE.SRGBColorSpace;
   return t;
 }

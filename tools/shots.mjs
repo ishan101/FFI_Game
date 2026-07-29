@@ -116,6 +116,58 @@ export const SHOTS = [
     settleFrames: 2,
   },
   {
+    name: 'gate-approach',
+    intent:
+      'The segment-2 gate wall seen from the approach, on the route centre line. '
+      + 'Judges whether the crossing points read at 20 m: portal towers, light '
+      + 'columns, breadcrumb ribbons, jamb stripes.',
+    setup: `
+      const { services } = g;
+      const t = services.need('terrain');
+      const p = services.need('player');
+      // 'the summit gate' band sits at z = -490 with lanes at x = +/- 3.4.
+      p.teleport(new THREE.Vector3(0, t.height(0, -470), -470), Math.PI);
+      services.get('cameraRig')?.setPose(
+        new THREE.Vector3(0, t.height(0, -464) + 3.2, -464),
+        new THREE.Vector3(0, t.height(0, -486) + 3.0, -486),
+      );
+    `,
+  },
+  {
+    name: 'new-obstacles',
+    intent:
+      'The two new segment-2 mechanics in one frame: the plank (1.4 m timber span, '
+      + 'z = -440) with the crevasse stones behind it (z = -455). Judges whether the '
+      + 'obstacles read as different from each other and from the step bands.',
+    setup: `
+      const { services } = g;
+      const t = services.need('terrain');
+      const p = services.need('player');
+      p.teleport(new THREE.Vector3(1.6, t.height(1.6, -432), -432), Math.PI);
+      services.get('cameraRig')?.setPose(
+        new THREE.Vector3(7.5, t.height(7.5, -428) + 5.2, -428),
+        new THREE.Vector3(-2.5, t.height(-2.5, -450) + 2.2, -450),
+      );
+    `,
+  },
+  {
+    name: 'gate-face',
+    intent:
+      'Nose to the gate wall at x = 0, exactly where a play-tester reported "the '
+      + 'obstacle is very large and cannot be jumped on". Judges ice texture scale '
+      + 'cues and whether the openings either side are obvious from here.',
+    setup: `
+      const { services } = g;
+      const t = services.need('terrain');
+      const p = services.need('player');
+      p.teleport(new THREE.Vector3(0, t.height(0, -486), -486), Math.PI);
+      services.get('cameraRig')?.setPose(
+        new THREE.Vector3(0, t.height(0, -479) + 2.6, -479),
+        new THREE.Vector3(0, t.height(0, -489) + 2.2, -489),
+      );
+    `,
+  },
+  {
     name: 'summit-flagpole',
     intent: 'The finale: flagpole revealed on the summit. Judges hero moment composition.',
     setup: `

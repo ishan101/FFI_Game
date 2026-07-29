@@ -41,6 +41,7 @@ import {
   bandBoxes,
   bandCrestAt,
   buildCourse,
+  gateLanes,
 } from './layout';
 import type { PlatformKit } from './platformKit';
 import { makeWaySignTexture } from './signage';
@@ -50,6 +51,9 @@ import { makeWaySignTexture } from './signage';
 const PLUG_COLLIDER_DEPTH = 2.8;
 /** Route distance before a band at which its wands and signpost stand. */
 const WAND_LEAD = 4.6;
+/** How far back up the route a crossing's breadcrumb ribbon starts. Long enough
+ *  that the player is standing on it before the wall fills the frame. */
+const RIBBON_LEAD = 15;
 const SIGN_LEAD = 6.4;
 /** Lateral position of a signpost: off the walking line and off every lane. */
 const SIGN_X = -11.5;
@@ -114,7 +118,7 @@ export class TraversalCourse {
         const visible = boxes.filter((b) => b.visible);
         const wall =
           band.style === 'gate'
-            ? kit.makeGateWall(visible, band.d, band.kind, band.seed)
+            ? kit.makeGateWall(visible, band.d, band.kind, band.seed, band.openings)
             : kit.makeBandWall(visible, band.d, band.kind, band.seed);
         wall.position.z = band.z;
         this.group.add(wall);
@@ -129,16 +133,28 @@ export class TraversalCourse {
             mat.position.set(0, crest + 0.04, band.z);
             this.group.add(mat);
           }
-          this.crossingWands(kit, 0, band.z + WAND_LEAD);
+          this.crossingWands(kit, 0, band.z + WAND_LEAD, false);
         } else {
-          for (let i = 0; i < band.plugs.length; i++) {
-            const plug = band.plugs[i];
+          for (const lane of gateLanes(band)) {
             // A NOTCH gate has no approach stone: the crossing is a step-up from
-            // the snow and the challenge is being in the open lane at all.
-            const launch = band.launches[i] as PlatformSpec | undefined;
-            this.buildPlug(kit, band, plug, seg.index, surface);
+            // the snow and the challenge is being in the open lane at all. A
+            // TERRACE/STONES/PLANK lane has several landings in series; the front
+            // one is what the portal and the breadcrumbs are aimed at.
+            const front = lane.steps[0];
+            const launch = lane.launch;
+            for (const step of lane.steps) {
+              // Surface comes from the STEP, not the band: you are standing on a
+              // timber deck set into an ice wall, and the footstep audio should
+              // know that.
+              this.buildPlug(kit, band, step, seg.index, surfaceOf(step.kind));
+            }
             if (launch) this.buildLaunch(kit, band, launch, seg.index);
-            this.crossingWands(kit, plug.x, (launch?.z ?? plug.z + plug.d / 2) + WAND_LEAD);
+            this.crossingWands(kit, front.x, (launch?.z ?? front.z + front.d / 2) + WAND_LEAD, true);
+            // The portal, and the breadcrumbs that lead to it. Without these the
+            // player meets a 4.4 m wall with a 2.8 m slot in it somewhere and no
+            // way to know where — see makeGatePortal.
+            this.buildPortal(kit, band, front, boxes);
+            this.buildApproachRibbon(kit, front, launch);
           }
         }
 
@@ -188,6 +204,61 @@ export class TraversalCourse {
     });
   }
 
+  /**
+   * Portal towers + light column standing in one opening of a gate band. Sized
+   * off the crest of the wall block immediately beside the opening, so the towers
+   * clear it wherever the wall happens to be riding the ground.
+   */
+  private buildPortal(
+    kit: PlatformKit,
+    band: BandSpec,
+    p: PlatformSpec,
+    boxes: ReadonlyArray<{ x0: number; x1: number; top: number; visible: boolean }>,
+  ): void {
+    const ground = terrainHeight(p.x, band.z);
+    // Crest of the wall next to this opening. `bandCrestAt` inside the opening
+    // returns -Infinity by construction (that is what makes it an opening), so
+    // sample just outside the jamb instead.
+    let crest = -Infinity;
+    for (const dx of [-(p.w / 2 + 0.6), p.w / 2 + 0.6]) {
+      const c = bandCrestAt(band, p.x + dx, boxes as never);
+      if (Number.isFinite(c) && c > crest) crest = c;
+    }
+    if (!Number.isFinite(crest)) crest = ground + 4.4;
+
+    const portal = kit.makeGatePortal(p.w, crest - ground, band.d, band.seed + 211);
+    portal.position.set(p.x, ground, band.z);
+    this.group.add(portal);
+  }
+
+  /**
+   * Breadcrumb ribbon on the snow: from the corridor centre line, out to this
+   * lane, and up to the crossing. The lanes of a gate band can sit 8.4 m off the
+   * route, and a player walking the centre line has no reason to look there.
+   */
+  private buildApproachRibbon(
+    kit: PlatformKit,
+    p: PlatformSpec,
+    launch: PlatformSpec | undefined,
+  ): void {
+    const nearZ = (launch?.z ?? p.z + p.d / 2) + 1.1;
+    const pts: THREE.Vector3[] = [];
+    const at = (x: number, z: number): THREE.Vector3 =>
+      new THREE.Vector3(x, terrainHeight(x, z), z);
+    // Start on the centre line well back, angle across, then run straight in.
+    pts.push(at(0, nearZ + RIBBON_LEAD));
+    const steps = 6;
+    for (let i = 1; i <= steps; i++) {
+      const u = i / steps;
+      // Smoothstep the lateral move so the ribbon curves instead of doglegging.
+      const e = u * u * (3 - 2 * u);
+      pts.push(at(p.x * e, nearZ + RIBBON_LEAD * (1 - u) + 0.6 * (1 - u)));
+    }
+    pts.push(at(p.x, nearZ));
+    const ribbon = kit.makeRouteRibbon(pts, 1.0);
+    if (ribbon) this.group.add(ribbon);
+  }
+
   /** Approach stone in front of a plug — the thing you run onto and leap from. */
   private buildLaunch(kit: PlatformKit, band: BandSpec, p: PlatformSpec, segment: number): void {
     const stone = kit.makeSteppingStone(p.w, p.d, p.rise, band.seed + Math.round(p.x * 11) + 71);
@@ -218,13 +289,20 @@ export class TraversalCourse {
 
   /** A pair of bamboo route wands flanking a crossing point — the classic
    *  glacier marker, and the cheapest way to say "the route goes through here". */
-  private crossingWands(kit: PlatformKit, x: number, z: number): void {
+  private crossingWands(kit: PlatformKit, x: number, z: number, lit: boolean): void {
     for (const dx of [-2.7, 2.7]) {
-      this.group.add(this.wand(kit, x + dx, z));
+      this.group.add(this.wand(kit, x + dx, z, lit));
     }
   }
 
-  private wand(kit: PlatformKit, x: number, z: number): THREE.Group {
+  /**
+   * `lit` is reserved for GATE crossings. A step band can be crossed anywhere
+   * along its crest, so its wands only have to say "the route is this way" and a
+   * bare flagged pole does that; a gate band has one narrow slot in a wall taller
+   * than the player, and that is worth two lanterns. Cost matters too — a lantern
+   * is two draw calls and there are 42 wands in the run.
+   */
+  private wand(kit: PlatformKit, x: number, z: number, lit: boolean): THREE.Group {
     const g = new THREE.Group();
     if (!this.wandGeo) {
       this.wandGeo = new THREE.CylinderGeometry(0.035, 0.045, 2.3, 5);
@@ -238,6 +316,13 @@ export class TraversalCourse {
     const flash = new THREE.Mesh(this.flashGeo!, kit.cloth);
     flash.position.set(0.18, 2.05, 0);
     g.add(flash);
+    if (lit) {
+      // Same warm light the gate portals use, so one language marks every
+      // crossing the player has to aim at.
+      const lantern = kit.makeLantern(0.6);
+      lantern.position.set(0, 2.34, 0);
+      g.add(lantern);
+    }
     g.position.set(x, terrainHeight(x, z), z);
     return g;
   }

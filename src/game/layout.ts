@@ -710,6 +710,27 @@ interface StepOptions {
   rails?: boolean;
 }
 
+/**
+ * One landing surface in a lane's crossing chain, listed from the approach side
+ * inward. A single-element chain is the classic notch/leap plug; two or more
+ * elements are the new mechanics — see `buildCourse`.
+ */
+export interface LaneStep {
+  /** Across the route. Defaults to the opening width (the first step's width).
+   *  A step NARROWER than the opening leaves a pocket of snow beside it: a
+   *  legal, escapable place to land badly, not a trap. */
+  w?: number;
+  /** Along the route. */
+  d: number;
+  /** Top above the terrain at the step's own centre. */
+  rise: number;
+  /** Open snow between this step and the one in front of it. 0 = flush, which
+   *  makes a staircase; > 0 makes stepping stones with a hop between them. */
+  gap?: number;
+  kind?: PlatformKind;
+  rails?: boolean;
+}
+
 interface GateOptions {
   u: number;
   kind: PlatformKind;
@@ -722,6 +743,14 @@ interface GateOptions {
   plugD?: number;
   /** Plug top above the terrain at its own centre. */
   plugRise?: number;
+  /**
+   * The crossing chain inside each opening, approach side first. Overrides the
+   * plugW/plugD/plugRise shorthand. The band's thickness becomes the whole
+   * chain's depth, so the wall grows into a broad rampart with a slot cut
+   * through it — which is exactly what a stepping-stone or plank crossing wants
+   * to read as.
+   */
+  steps?: LaneStep[];
   /**
    * Approach stone in front of each plug, and the open snow between the two.
    * Omitted (`launch: false`) for a NOTCH gate, where the crossing is a step-up
@@ -755,26 +784,43 @@ function stepBand(out: BandSpec[], segment: number, o: StepOptions): void {
 
 function gateBand(out: BandSpec[], segment: number, o: GateOptions): void {
   const z = -o.u;
-  const rise = o.plugRise ?? BAND_PLUG_RISE;
-  const w = o.plugW ?? BAND_PLUG_W;
-  const d = o.plugD ?? BAND_PLUG_D;
+  const chain: LaneStep[] = o.steps ?? [
+    {
+      w: o.plugW ?? BAND_PLUG_W,
+      d: o.plugD ?? BAND_PLUG_D,
+      rise: o.plugRise ?? BAND_PLUG_RISE,
+    },
+  ];
+  // The opening is exactly as wide as the FIRST step, because that step is what
+  // seals the entry: anything wider and there is a walkable slot beside it.
+  const openW = chain[0].w ?? BAND_PLUG_W;
+  // Band thickness = the whole chain, gaps included, so the chain lives inside
+  // the wall's opening rather than hanging out of the back of it.
+  const bandD = chain.reduce((a, s) => a + s.d + (s.gap ?? 0), 0);
   const gap = o.launchGap ?? LAUNCH_GAP;
   const openings: GateSpan[] = [];
   const plugs: PlatformSpec[] = [];
   const launches: PlatformSpec[] = [];
-  const lz = z + d / 2 + gap + LAUNCH_D / 2;
+  const lz = z + bandD / 2 + gap + LAUNCH_D / 2;
   for (const x of o.lanes) {
-    openings.push({ x0: x - w / 2, x1: x + w / 2 });
-    plugs.push({
-      kind: o.kind,
-      x,
-      z,
-      w,
-      d,
-      top: terrainHeight(x, z) + rise,
-      rise,
-      rails: o.rails,
-    });
+    openings.push({ x0: x - openW / 2, x1: x + openW / 2 });
+    // Walk the chain from the approach face inward.
+    let cursor = z + bandD / 2;
+    for (const s of chain) {
+      cursor -= s.gap ?? 0;
+      const sz = cursor - s.d / 2;
+      cursor -= s.d;
+      plugs.push({
+        kind: s.kind ?? o.kind,
+        x,
+        z: sz,
+        w: Math.min(s.w ?? openW, openW),
+        d: s.d,
+        top: terrainHeight(x, sz) + s.rise,
+        rise: s.rise,
+        rails: s.rails ?? o.rails,
+      });
+    }
     if (o.launch === false) continue;
     launches.push({
       kind: 'stone',
@@ -795,9 +841,9 @@ function gateBand(out: BandSpec[], segment: number, o: GateOptions): void {
     kind: o.kind,
     style: 'gate',
     z,
-    // The wall is exactly as thick as the plug that fills its openings, or the
-    // plug does not plug it.
-    d,
+    // The wall is exactly as thick as the crossing chain that fills its
+    // openings, or the chain does not plug it.
+    d: bandD,
     rise: BAND_GATE_RISE,
     openings,
     plugs,
@@ -831,6 +877,28 @@ function gateBand(out: BandSpec[], segment: number, o: GateOptions): void {
  *   LEAP     a tall wall with plugs AND approach stones, on a flat bench: a
  *            committed jump across `launchGap` of open snow. The set piece that
  *            closes each segment.
+ *
+ * THREE MORE, added after the play-tester asked for them ("Can we add some new
+ * types of obstacles between different checkpoints"). All three are gate bands
+ * with a multi-step chain in the opening (see `LaneStep`), which is why they need
+ * no new physics and no new collider rules — the wall simply gets thicker and the
+ * slot through it gets more interesting:
+ *
+ *   TERRACE  two flush steps at different heights inside one opening. Hop up onto
+ *            the first, immediately up onto the second, then down the far side.
+ *            The mechanic is VERTICAL: two committed hops with no run-up between
+ *            them, on a wall thick enough that you cannot see the far side from
+ *            the approach.
+ *   STONES   three narrow blocks with open snow between them, cut through a broad
+ *            ice rampart. The mechanic is RHYTHM under precision: hop, hop, hop,
+ *            with a 1.5 m gap each time and nowhere to stop. Missing one drops you
+ *            into the slot between two stones, which is walled on all four sides —
+ *            and escapable, because the stone tops are 1.25 m up against a 2.44 m
+ *            apex. It costs you the crossing, not the run.
+ *   PLANK    a single timber span, 1.6 m wide and 5 m long, across the thickest
+ *            rampart in the game. The mechanic is NERVE: the opening is half the
+ *            width of every other crossing, so the lateral tolerance that has been
+ *            forgiving all game suddenly is not.
  *
  * ESCALATION, and it is all measured by `auditDifficulty()` rather than asserted
  * in a comment:
@@ -908,8 +976,12 @@ export function buildCourse(): CourseSegment[] {
     const b: BandSpec[] = [];
     for (let k = 0; k < 3; k++) {
       stepBand(b, 1, {
+        // NOT 'timber'. A band's kind skins the WHOLE wall — all 68 m of it, out
+        // to the gully walls — and a capture of the timber-kinded plank band showed
+        // exactly what that means: a brown wooden hoarding across a snow mountain.
+        // Walls are always rock or ice. Timber is for decks, rails and signs.
         u: 264 + k * 3.8,
-        kind: 'timber',
+        kind: 'stone',
         rise: 1.2,
         d: 2.4,
         label: `expedition stair ${k + 1}`,
@@ -926,15 +998,24 @@ export function buildCourse(): CourseSegment[] {
       plugRise: 1.1,
       launch: false,
     });
+    // TERRACE — this segment's new mechanic, and the first time the game asks for
+    // two hops with no ground in between. It replaces what used to be a second
+    // identical notch slot 14 m after the first one.
+    //
+    // On a 0.32-0.36 ramp the ground itself climbs ~0.86 m between the two step
+    // centres, so the SECOND rise is authored barely higher than the first: the
+    // hop the player actually makes is ground gain plus rise difference, and
+    // `auditCourse` measures exactly that.
     gateBand(b, 1, {
       u: 300,
       kind: 'ice',
-      label: 'the windward slot',
+      label: 'the windward terrace',
       lanes: [6.6],
-      plugW: 3.0,
-      plugD: 2.4,
-      plugRise: 1.15,
       launch: false,
+      steps: [
+        { w: 3.0, d: 2.4, rise: 1.15 },
+        { d: 2.4, rise: 1.35 },
+      ],
     });
     // Alternating high then low: the second crest is a step DOWN relative to the
     // rhythm the first one sets, which is what stops the chain being metronomic.
@@ -942,14 +1023,12 @@ export function buildCourse(): CourseSegment[] {
     stepBand(b, 1, { u: 317.6, kind: 'ice', rise: 1.0, d: 2.2, label: 'the shelf' });
     gateBand(b, 1, {
       u: 340,
-      kind: 'timber',
+      kind: 'ice',
       label: 'the broken bridge',
       lanes: [-3.6, 3.6],
-      plugW: 3.0,
-      plugD: 3.0,
-      plugRise: 1.3,
       launchGap: 1.6,
-      rails: true,
+      // The wall is ice; only what the player lands ON is expedition decking.
+      steps: [{ w: 3.0, d: 3.0, rise: 1.3, kind: 'timber', rails: true }],
     });
     segments.push({ index: 1, name: 'The Broken Bridge', bands: b });
   }
@@ -969,29 +1048,41 @@ export function buildCourse(): CourseSegment[] {
         label: `wind step ${k + 1}`,
       });
     }
+    // PLANK — the narrowest crossing in the game: 1.4 m of timber where every
+    // other landing has been at least 2.6 m. Replaces 'the needle', which was a
+    // third notch gate and played like the two before it.
     gateBand(b, 2, {
       u: 440,
-      kind: 'pillar',
-      label: 'the needle',
-      lanes: [0],
-      plugW: 2.6,
-      plugD: 2.2,
-      plugRise: 1.1,
+      kind: 'stone',
+      label: 'the plank',
+      lanes: [1.6],
       launch: false,
+      steps: [{ w: 1.4, d: 3.0, rise: 1.1, kind: 'timber', rails: true }],
     });
+    // STONES — three hops in a row across a slot cut through a broad rampart,
+    // with open snow between each. Replaces 'the far slot'. Rises are all equal
+    // because the ramp supplies the height: each hop is ~1.0 m up and 1.3 m
+    // across, and there is nowhere to stop and think in the middle of it.
     gateBand(b, 2, {
-      u: 452,
+      u: 455,
       kind: 'ice',
-      label: 'the far slot',
+      label: 'the crevasse stones',
       lanes: [-8.4],
-      plugW: 2.6,
-      plugD: 2.2,
-      plugRise: 1.1,
       launch: false,
+      // EVERY STONE IS THE FULL WIDTH OF THE OPENING. A narrower inner stone
+      // leaves a strip of open snow beside it inside the wall, and while that
+      // strip is unreachable without first landing on the stone in front of it,
+      // the seal audit sweeps a single plane and cannot know that — it reports a
+      // walkable lane, and an audit that cries wolf is worse than no audit.
+      steps: [
+        { w: 2.6, d: 1.6, rise: 1.15 },
+        { d: 1.6, rise: 1.15, gap: 1.3 },
+        { d: 1.6, rise: 1.15, gap: 1.3 },
+      ],
     });
-    stepBand(b, 2, { u: 466, kind: 'pillar', rise: 1.45, d: 1.8, label: 'sastrugi 1' });
-    stepBand(b, 2, { u: 469.2, kind: 'pillar', rise: 1.0, d: 1.8, label: 'sastrugi 2' });
-    stepBand(b, 2, { u: 472.4, kind: 'pillar', rise: 1.45, d: 1.8, label: 'sastrugi 3' });
+    stepBand(b, 2, { u: 470, kind: 'pillar', rise: 1.45, d: 1.8, label: 'sastrugi 1' });
+    stepBand(b, 2, { u: 473.2, kind: 'pillar', rise: 1.0, d: 1.8, label: 'sastrugi 2' });
+    stepBand(b, 2, { u: 476.4, kind: 'pillar', rise: 1.45, d: 1.8, label: 'sastrugi 3' });
     gateBand(b, 2, {
       u: 490,
       kind: 'ice',
@@ -1006,6 +1097,35 @@ export function buildCourse(): CourseSegment[] {
   }
 
   return segments;
+}
+
+/**
+ * A gate band's crossings, grouped back into lanes. `plugs` is stored flat (the
+ * seal audit and the mesh builder both want one list) but every consumer that
+ * cares about the ORDER of hops — the jump audit, the mesh builder's portal, the
+ * breadcrumb ribbon — needs them per lane, approach side first.
+ */
+export interface GateLane {
+  x: number;
+  /** Landing surfaces in crossing order: the one nearest the approach first. */
+  steps: PlatformSpec[];
+  /** The approach stone, on LEAP gates only. */
+  launch?: PlatformSpec;
+}
+
+export function gateLanes(band: BandSpec): GateLane[] {
+  const out: GateLane[] = [];
+  for (const p of band.plugs) {
+    let lane = out.find((l) => Math.abs(l.x - p.x) < 1e-6);
+    if (!lane) {
+      lane = { x: p.x, steps: [], launch: band.launches.find((l) => Math.abs(l.x - p.x) < 1e-6) };
+      out.push(lane);
+    }
+    lane.steps.push(p);
+  }
+  // Approach side is the LARGER z: the route runs towards -Z.
+  for (const lane of out) lane.steps.sort((a, b) => b.z - a.z);
+  return out;
 }
 
 /** Every band in route order, flattened. */
@@ -1090,9 +1210,11 @@ export function auditCourse(): JumpAudit[] {
           }
         }
       } else {
-        for (let i = 0; i < band.plugs.length; i++) {
-          const plug = band.plugs[i];
-          const launch = band.launches[i] as PlatformSpec | undefined;
+        const lanes = gateLanes(band);
+        for (let i = 0; i < lanes.length; i++) {
+          const lane = lanes[i];
+          const plug = lane.steps[0];
+          const launch = lane.launch;
           const plugFace = plug.z + plug.d / 2;
           if (launch) {
             // The authored crossing: run onto the stone, leap the open snow.
@@ -1114,6 +1236,29 @@ export function auditCourse(): JumpAudit[] {
             0,
             plug.top - terrainHeight(plug.x, stripZ),
           ));
+          // Every hop further along the chain: step-to-step for a terrace, over
+          // open snow for stepping stones. This is the audit that keeps the new
+          // mechanics inside the same jump budget as everything else.
+          for (let k = 1; k < lane.steps.length; k++) {
+            const from = lane.steps[k - 1];
+            const to = lane.steps[k];
+            const hop = from.z - from.d / 2 - (to.z + to.d / 2);
+            out.push(auditJump(
+              `seg${seg.index} ${band.label} step ${k - 1} -> ${k}`,
+              Math.max(0, hop),
+              to.top - from.top,
+            ));
+            // And the recovery from the slot between two stones: land badly and
+            // you must be able to climb out onto the stone ahead of you.
+            if (hop > 0.4) {
+              const slotZ = (from.z - from.d / 2 + to.z + to.d / 2) / 2;
+              out.push(auditJump(
+                `seg${seg.index} ${band.label} slot ${k} -> step ${k}`,
+                0,
+                to.top - terrainHeight(to.x, slotZ),
+              ));
+            }
+          }
         }
       }
       prev = band;
@@ -1540,9 +1685,22 @@ export function auditDifficulty(): SegmentDifficulty[] {
           riseLo = Math.min(riseLo, p.rise);
           riseHi = Math.max(riseHi, p.rise);
         }
-        for (let i = 0; i < band.launches.length; i++) {
-          const l = band.launches[i];
-          maxGap = Math.max(maxGap, l.z - LAUNCH_D / 2 - (band.plugs[i].z + band.plugs[i].d / 2));
+        for (const lane of gateLanes(band)) {
+          if (lane.launch) {
+            const front = lane.steps[0];
+            maxGap = Math.max(maxGap, lane.launch.z - LAUNCH_D / 2 - (front.z + front.d / 2));
+          }
+          // Stepping stones: the open snow between two stones is a committed gap
+          // just as much as a launch stone's is, and the chain of them is the
+          // longest run of consecutive jumps in the game.
+          let hops = 1;
+          for (let k = 1; k < lane.steps.length; k++) {
+            const g0 = lane.steps[k - 1];
+            const g1 = lane.steps[k];
+            maxGap = Math.max(maxGap, g0.z - g0.d / 2 - (g1.z + g1.d / 2));
+            hops++;
+          }
+          maxChain = Math.max(maxChain, hops);
         }
         chain = 1;
         // Nearest open lane to wherever the last crossing left the player.

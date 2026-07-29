@@ -265,6 +265,75 @@ export function makeChevronTexture(anisotropy = 4): THREE.CanvasTexture {
   return tex;
 }
 
+/**
+ * ROUTE PAINT — the thing that replaced the hazard tape.
+ *
+ * Every obstacle used to carry a 1.15 m course of black-and-saffron chevrons
+ * across 17 m of its face. It did its job (the play-tester stopped complaining
+ * that the hurdles faced backwards) and it looked like motorway roadworks: a
+ * capture of the segment-2 approach shows two continuous striped hoardings
+ * spanning the whole gully. Nothing about it belongs on a Himalayan snowfield.
+ *
+ * What a real high-route is marked with is paint: a hand-daubed saffron flash on
+ * the rock, weathered, uneven, cream at the edges where it has been re-cut. That
+ * is what this is. It reads as saffron at 40 m and as brushwork at 2 m, and it
+ * carries no stripes at all.
+ */
+export function makeRoutePaintTexture(anisotropy = 4): THREE.CanvasTexture {
+  const w = 128;
+  const h = 128;
+  const g = ctx2d(w, h);
+
+  // DIRECTIONLESS ON PURPOSE. The first version of this texture had a band and
+  // two weathered edges running down v, which is right for a vertical jamb and
+  // catastrophic for a horizontal lip stripe: tiled six times along a 6.4 m
+  // crest it turned into candy stripes, and the capture looked like a fairground
+  // barrier. The geometry already defines the shape of the flash, so the texture
+  // only has to supply *material* — weathered saffron paint, no direction in it.
+  g.fillStyle = SAFFRON;
+  g.fillRect(0, 0, w, h);
+
+  // Brush loading: soft blotches of thicker and thinner paint. Deterministic
+  // hash rather than Math.random, since every texture in this game is seeded.
+  let s = 0x9e3779b9;
+  const rnd = (): number => {
+    s = (s * 1664525 + 1013904223) | 0;
+    return ((s >>> 8) & 0xffff) / 65535;
+  };
+  // Blobs are stamped nine times, wrapped, so the texture tiles without a seam:
+  // the marking runs several metres and any discontinuity would read as a join.
+  const blob = (cx: number, cy: number, r: number, style: string): void => {
+    g.fillStyle = style;
+    for (const dx of [-w, 0, w]) {
+      for (const dy of [-h, 0, h]) {
+        g.beginPath();
+        g.arc(cx + dx, cy + dy, r, 0, Math.PI * 2);
+        g.fill();
+      }
+    }
+  };
+  for (let i = 0; i < 160; i++) {
+    const r = 4 + rnd() * 16;
+    const a = 0.05 + rnd() * 0.16;
+    // Warm cream where the paint is thin, burnt ochre where it pooled.
+    blob(rnd() * w, rnd() * h, r, rnd() > 0.45
+      ? `rgba(255,243,222,${a.toFixed(3)})`
+      : `rgba(158,80,14,${a.toFixed(3)})`);
+  }
+
+  // Chips where the paint has flaked back to wet rock. Small and sparse: this is
+  // a maintained route marker, not a ruin.
+  for (let i = 0; i < 26; i++) {
+    blob(rnd() * w, rnd() * h, 1.2 + rnd() * 2.6,
+      `rgba(34,31,28,${(0.3 + rnd() * 0.45).toFixed(2)})`);
+  }
+
+  const tex = finish(g, anisotropy);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  return tex;
+}
+
 /** Route marker plate: a big up-arrow and one word, facing the approach. */
 export function makeWaySignTexture(label: string, anisotropy = 4): THREE.CanvasTexture {
   const w = 512;
