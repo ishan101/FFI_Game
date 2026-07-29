@@ -268,7 +268,18 @@ async function mash(name, z, frames) {
       if (!owned && !(v.x > -1 && v.x < 1 && v.y > -1 && v.y < 1 && v.z < 1)) {
         offScreen++;
         if (offAt.length < 6) {
-          offAt.push({ i, state: player.state, ndc: [+v.x.toFixed(2), +v.y.toFixed(2), +v.z.toFixed(2)] });
+          // Is the rig even aiming at him? If the lens IS pointed at his chest and
+          // he still projects off screen, the bug is in this measurement, not there.
+          const fwd2 = new THREE.Vector3(0, 0, -1).applyQuaternion(cam.quaternion);
+          const toChest = p.clone().setY(p.y + 1).sub(cam.position).normalize();
+          offAt.push({
+            i,
+            state: player.state,
+            ndc: [+v.x.toFixed(2), +v.y.toFixed(2), +v.z.toFixed(2)],
+            aimErrDeg: +((fwd2.angleTo(toChest) * 180) / Math.PI).toFixed(1),
+            camAbove: +(cam.position.y - p.y).toFixed(2),
+            dist: +cam.position.distanceTo(p).toFixed(2),
+          });
         }
       }
     }
@@ -286,7 +297,7 @@ async function mash(name, z, frames) {
     `  frames with ground or a wall between lens and boy: ${r.occluded}\n` +
     `  frames with the LENS INSIDE solid geometry: ${r.insideWall}\n` +
     `  frames off screen                  : ${r.offScreen}` +
-    `${r.offAt && r.offAt.length ? `\n  off-screen frames: ${r.offAt.map((a) => `#${a.i} ${a.state} ndc=${a.ndc.join(',')}`).join('; ')}` : ''}`,
+    `${r.offAt && r.offAt.length ? `\n  off-screen frames: ${r.offAt.map((a) => `#${a.i} ${a.state} ndc=${a.ndc.join(',')} aimErr=${a.aimErrDeg}deg camAbove=${a.camAbove} dist=${a.dist}`).join('; ')}` : ''}`,
   );
   return r;
 }
@@ -410,6 +421,51 @@ async function flicker(name, x, z, armQuiz = false) {
 }
 
 /**
+ * HOW BIG IS HE ON SCREEN? A play-tester: "on mobile the character looks very
+ * small." three.js `fov` is the VERTICAL angle, so it is aspect-independent — which
+ * means the boy subtends exactly the same fraction of a portrait phone's height as
+ * of a 1600x900 monitor's, on a screen that is a fraction of the physical size and
+ * held at arm's length. This measures the fraction so the fix can be aimed rather
+ * than eyeballed: project his feet and the top of his head and report the span.
+ */
+const size = await page.evaluate(async () => {
+  const g = window.__game;
+  const THREE = g.THREE;
+  const player = g.services.need('player');
+  const terrain = g.services.need('terrain');
+  g.services.need('director').restart();
+  const out = [];
+  for (const [name, z] of [['open snow', -40], ['on the route, walking', -60]]) {
+    player.teleport(new THREE.Vector3(0, terrain.height(0, z), z), Math.PI);
+    for (let i = 0; i < 90; i++) {
+      g.input.setVirtualStick(0, name === 'open snow' ? 0 : 1);
+      g.advance(1 / 60, 1);
+    }
+    g.input.setVirtualStick(0, 0);
+    const feet = player.position.clone();
+    const head = feet.clone();
+    // Capsule height, from PlayerSystem.
+    head.y += 1.42;
+    feet.project(g.ctx.camera);
+    head.project(g.ctx.camera);
+    out.push({
+      name,
+      // NDC spans 2 units over the viewport height.
+      pct: +((Math.abs(feet.y - head.y) / 2) * 100).toFixed(1),
+      boom: +g.ctx.camera.position.distanceTo(player.position).toFixed(2),
+      fov: g.ctx.camera.fov,
+      aspect: +g.ctx.camera.aspect.toFixed(3),
+    });
+  }
+  return out;
+});
+console.log('\ncharacter size on screen (portrait phone):');
+for (const s of size) {
+  console.log(`  ${s.name.padEnd(24)} ${s.pct}% of viewport height  (boom ${s.boom} m, fov ${s.fov}, aspect ${s.aspect})`);
+}
+const smallest = Math.min(...size.map((s) => s.pct));
+
+/**
  * The adaptive-resolution governor, driven with synthetic frame times. Each scale
  * change reallocates the post stack and is plainly visible, so a governor that
  * hunts between two scales IS a flicker that never stops. The nastiest input is a
@@ -513,6 +569,10 @@ for (const e of errors.slice(0, 4)) console.log(`  ${e}`);
 await browser.close();
 server.kill();
 
+if (smallest < 15) {
+  console.log(`\nFAIL: the character is only ${smallest}% of the frame height on a portrait phone.`);
+  process.exit(1);
+}
 if (govChanges > 8) {
   console.log(`\nFAIL: the resolution governor changed scale up to ${govChanges} times in 60 s — that is a flickering screen.`);
   process.exit(1);

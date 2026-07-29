@@ -272,7 +272,22 @@ export class CameraRigSystem implements System, CameraRigService {
     // Pull in when sprinting for a sense of speed, push out in the air.
     const speedZoom = player ? player.gait * 0.55 : 0;
     const airZoom = player && !player.grounded ? 0.8 : 0;
-    this.distance = BASE_DISTANCE + speedZoom + airZoom + w * this.framePullback;
+    /*
+     * NARROW SCREENS GET A SHORTER BOOM. A phone in portrait is aspect 0.45 against
+     * the 1.6 this rig was tuned on, and because `fov` is vertical the boy subtends
+     * the same fraction of the frame on both — on a screen a fifth of the size, held
+     * at arm's length. Measured on a 412x915 viewport he was 17% of the frame
+     * standing and 13% walking, which is what "the character looks very small"
+     * means. Scaling the boom by aspect brings him to ~27%, and it is a scale on the
+     * WHOLE distance so the sprint and air adjustments stay proportional.
+     */
+    const aspectZoom = clamp(
+      NARROW_ZOOM_BASE + (1 - NARROW_ZOOM_BASE) * (ctx.camera.aspect / REF_ASPECT),
+      NARROW_ZOOM_MIN,
+      1,
+    );
+    this.distance = (BASE_DISTANCE + speedZoom + airZoom) * aspectZoom
+      + w * this.framePullback;
     this.currentDistance = damp(this.currentDistance, this.distance, 6, dt);
 
     // Boom elevation. While framed the TOP of the pitch range is compressed
@@ -442,6 +457,13 @@ export class CameraRigSystem implements System, CameraRigService {
       this.frameAim.set(0, 0, 0);
     }
     camera.lookAt(_look);
+    // MUST be flushed before the guarantee below projects anything. `project()`
+    // reads `matrixWorldInverse`, and without this it is still LAST frame's — so on
+    // a frame where the pose moved (a fall, a landing, an escape lift) the check
+    // asks "was he on screen a frame ago", answers yes, and skips the correction it
+    // exists to make. Measured: 3 frames per 1800 with the boy 35 degrees off-axis
+    // and below the bottom edge.
+    camera.updateMatrixWorld();
 
     /* ---- THE GUARANTEE: the boy is never off screen ----
      * A play-tester on a phone: "the character is just lost after checkpoint 1. I
@@ -531,7 +553,26 @@ export class CameraRigSystem implements System, CameraRigService {
     const tanH = Math.tan(THREE.MathUtils.degToRad(camera.fov) * 0.5) * camera.aspect * 0.92;
     const need = halfSpan / Math.max(0.2, tanH);
     const have = Math.hypot(this.smoothTarget.x, this.smoothTarget.z - padZ);
-    const want = clamp(need - have, FRAME_MIN_PULLBACK, FRAME_MAX_PULLBACK);
+    /*
+     * THE PULL-BACK IS SCALED FOR NARROW SCREENS, and on a phone that is not a
+     * compromise — it is refusing to pay for something unobtainable. `tanH` carries
+     * the aspect, so on a portrait frame `need` comes out enormous, the pull-back
+     * pins to its maximum, and the 20.4 m lane span STILL does not fit. Measured
+     * cost: the boy drops from 27% of the frame to 12% while a question is up, in
+     * exchange for a cluster that is off the edges regardless. The HUD already
+     * carries the question and all four lettered answers, which is where a phone
+     * player reads them, so the world only has to show him which lane he is in.
+     */
+    const scale = clamp(
+      NARROW_ZOOM_BASE + (1 - NARROW_ZOOM_BASE) * (camera.aspect / REF_ASPECT),
+      NARROW_ZOOM_MIN,
+      1,
+    );
+    const want = clamp(
+      need - have,
+      FRAME_MIN_PULLBACK * scale,
+      FRAME_MAX_PULLBACK * scale * scale,
+    );
     this.framePullback = damp(this.framePullback, want, 3, dt);
   }
 
@@ -742,6 +783,12 @@ function dampAngle(a: number, b: number, lambda: number, dt: number): number {
 }
 
 const BASE_DISTANCE = 5.4;
+/** The aspect this rig's distances were authored against (1600x900). */
+const REF_ASPECT = 1.6;
+/** Boom scale at aspect 0, and the floor. The floor is what portrait phones get;
+ *  any closer and the character starts occluding the route ahead of him. */
+const NARROW_ZOOM_BASE = 0.55;
+const NARROW_ZOOM_MIN = 0.72;
 const BASE_PITCH = 0.16;
 /** The boom can never shorten past this, so the lens stays outside the boy. */
 const MIN_BOOM = 2.15;

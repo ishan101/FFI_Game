@@ -161,6 +161,15 @@ const JAMB_W = 0.42;
  *  broken rock/ice standing on it. Inside it the crest stays clean, which is what
  *  makes the crossing line read at a glance. */
 const FLANK_ROUGH_X = 6.5;
+/** Beyond this |x| a STEP band's crest is high enough above the ground (see the
+ *  saddle profile in layout.ts) that the player cannot reach it at all, so
+ *  decoration standing on it can never be decoration he lands inside. Deliberately
+ *  well past the point where the arithmetic says it is safe. */
+const STEP_CROWN_X = 15;
+/** Past this |x| a band is drawn as broken rock rather than as wall. Well outside
+ *  every authored crossing (the widest lane is at 8.4 m and the answer plinths reach
+ *  8.7 m), so nothing the player has to read is ever rubble. */
+const RUBBLE_X = 22;
 /** How far a portal tower stands proud of the crest it flanks. The whole point
  *  is that the marker is TALLER than the wall — every previous cue (2.3 m wands,
  *  a mat lying on the plug, a signpost off to the side) was shorter than it and
@@ -219,6 +228,75 @@ function uvToMetres(g: THREE.BufferGeometry, w: number, h: number, tile: number)
   for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) * su, uv.getY(i) * sv);
   uv.needsUpdate = true;
   return g;
+}
+
+/**
+ * FLANK RUBBLE — what stands in for a wall out where nobody crosses.
+ *
+ * A band has to seal the whole gully, and the gully is 68 m of walkable corridor
+ * with steep walls beyond it. Modelling that seal as a uniform wall produces, out on
+ * the flanks, a flat crest marching up rising ground: captures of the approach show
+ * both hillsides terraced into giant staircases, and it is the most artificial thing
+ * in the frame. Finer blocks help a little and cannot fix it — a 4.4 m box on a 1:2
+ * slope is a step whatever its width.
+ *
+ * So past `RUBBLE_X` the wall is not drawn as a wall at all. The colliders are
+ * untouched (the seal is exactly as unbypassable as it was), and in their place goes
+ * a field of broken rock: overlapping blocks of varied width, height and depth,
+ * snow-capped, tall enough that the shape still reads as impassable. A ridge of
+ * shattered rock is what actually flanks a Himalayan gully, and it hides the fact
+ * that there is a straight line of collision behind it.
+ */
+function flankRubble(
+  blocks: ReadonlyArray<WallBlock>,
+  t: number,
+  seed: number,
+  minX: number,
+): { rock: Array<{ x0: number; x1: number; y0: number; y1: number; z0: number; z1: number }>;
+     cap: Array<{ x0: number; x1: number; y0: number; y1: number; z0: number; z1: number }> } {
+  const rock: Array<{ x0: number; x1: number; y0: number; y1: number; z0: number; z1: number }> = [];
+  const cap: typeof rock = [];
+  const rand = mulberry32(seed);
+  for (const b of blocks) {
+    const mid = (b.x0 + b.x1) / 2;
+    if (Math.abs(mid) < minX) continue;
+    const w = b.x1 - b.x0;
+    if (!Number.isFinite(b.top) || !Number.isFinite(b.bottom)) continue;
+    // Two or three lumps per block, deliberately overlapping their neighbours so
+    // there is no daylight along the line and no repeating rhythm.
+    const n = 2 + Math.round(rand());
+    for (let i = 0; i < n; i++) {
+      const cx = b.x0 + w * ((i + 0.15 + rand() * 0.7) / n);
+      const cw = w * (0.55 + rand() * 0.7);
+      // Height varies a lot, but never below the crest minus a little: the shape has
+      // to keep saying "not a way through".
+      const drop = rand() * 0.9;
+      const top = b.top - drop;
+      const halfD = t * (0.7 + rand() * 0.6);
+      const dz = (rand() - 0.5) * t * 0.7;
+      rock.push({
+        x0: cx - cw / 2,
+        x1: cx + cw / 2,
+        y0: b.bottom,
+        y1: top,
+        z0: dz - halfD,
+        z1: dz + halfD,
+      });
+      // Snow settles on the flatter tops only, which is what makes rock read as
+      // rock rather than as grey boxes.
+      if (rand() > 0.35) {
+        cap.push({
+          x0: cx - cw / 2 - 0.05,
+          x1: cx + cw / 2 + 0.05,
+          y0: top,
+          y1: top + 0.1 + rand() * 0.14,
+          z0: dz - halfD - 0.05,
+          z1: dz + halfD + 0.05,
+        });
+      }
+    }
+  }
+  return { rock, cap };
 }
 
 /**
@@ -830,6 +908,9 @@ export class PlatformKit {
     const caps: typeof bodies = [];
     for (const b of blocks) {
       if (!Number.isFinite(b.top) || !Number.isFinite(b.bottom) || b.top <= b.bottom) continue;
+      // Far out on the flanks the wall is not drawn as a wall at all — see
+      // `flankRubble`. The colliders are unchanged; only the mesh differs.
+      if (Math.abs((b.x0 + b.x1) / 2) >= RUBBLE_X) continue;
       bodies.push({ x0: b.x0, x1: b.x1, y0: b.bottom, y1: b.top - capH, z0: -t, z1: t });
       // Cornice: overhangs the APPROACH side only, so the silhouette says which
       // way is forward even from a distance. Top face exactly on the crest.
@@ -852,6 +933,8 @@ export class PlatformKit {
     cap.castShadow = cap.receiveShadow = true;
     g.add(cap);
 
+    this.addFlankRubble(g, blocks, t, seed + 1517);
+
 
     /* NO FACE RELIEF EITHER. I tried it — scoured ribs of ice on the approach
      * face, 5 cm proud, to break up the repetitive white terraces — and the capture
@@ -873,7 +956,23 @@ export class PlatformKit {
     // without painting anything. Route paint is now used only on the jambs of a
     // gate opening, where it frames a door.
 
-    // NO CROWN BLOCKS ON A STEP BAND. They were added here to break up the
+    /* BROKEN ROCK ON THE FAR FLANKS ONLY.
+     *
+     * The rule learned the hard way stands: nothing may stand proud of a crest the
+     * player can land on. But past `STEP_CROWN_X` a step band's crest is no longer
+     * landable — the saddle profile in layout.ts has multiplied the authored rise by
+     * enough that the crest there is metres above the ground and above the jump apex
+     * — so rubble up there can never be landed inside. That is where the flank
+     * silhouette needs breaking up, and nowhere else.
+     */
+    const crown = crownBoxes(blocks, t, seed + 733, STEP_CROWN_X, 1.1);
+    if (crown.length > 0) {
+      const rocks = new THREE.Mesh(this.geo(boxSoup(crown, 2.4)), this.stone);
+      rocks.castShadow = rocks.receiveShadow = true;
+      g.add(rocks);
+    }
+
+    // NO CROWN BLOCKS ON A STEP BAND'S CROSSING ZONE. They were added here to break up the
     // ruler-flat crest, and a play-tester's screenshots show what that actually
     // did: a step band's crest IS the landing surface, at every x, so decoration
     // standing proud of it is decoration the player lands INSIDE. He photographed
@@ -907,6 +1006,7 @@ export class PlatformKit {
     const caps: typeof bodies = [];
     for (const b of blocks) {
       if (!Number.isFinite(b.top) || !Number.isFinite(b.bottom) || b.top <= b.bottom) continue;
+      if (Math.abs((b.x0 + b.x1) / 2) >= RUBBLE_X) continue;
       bodies.push({ x0: b.x0, x1: b.x1, y0: b.bottom, y1: b.top - capH, z0: -t, z1: t });
       caps.push({
         x0: b.x0 - 0.07,
@@ -1263,6 +1363,29 @@ export class PlatformKit {
     g.add(cap);
     void seed;
     return g;
+  }
+
+  /**
+   * Draw the far flanks of a band as broken rock instead of as wall. The colliders
+   * are untouched by this — it changes only what the player sees. See `flankRubble`
+   * for why a uniform wall cannot be made to look right out there.
+   */
+  private addFlankRubble(
+    g: THREE.Group,
+    blocks: ReadonlyArray<WallBlock>,
+    t: number,
+    seed: number,
+  ): void {
+    const { rock, cap } = flankRubble(blocks, t, seed, RUBBLE_X);
+    if (rock.length === 0) return;
+    const mesh = new THREE.Mesh(this.geo(boxSoup(rock, 3.2)), this.stone);
+    mesh.castShadow = mesh.receiveShadow = true;
+    g.add(mesh);
+    if (cap.length > 0) {
+      const snow = new THREE.Mesh(this.geo(boxSoup(cap, 2)), this.snow);
+      snow.castShadow = snow.receiveShadow = true;
+      g.add(snow);
+    }
   }
 
   /** Additive landing mat lying on a crest: the same "you can land here" cue the

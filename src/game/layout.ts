@@ -441,6 +441,49 @@ function crestJitter(seed: number, x0: number, lo: number, hi: number): number {
   return lo + u * (hi - lo);
 }
 
+/**
+ * THE SADDLE — how a step band stops reading as a fence.
+ *
+ * A step band has to block the whole 68 m gully (that is the only shape a
+ * play-test has ever proved unavoidable) and its crest was authored at one height
+ * for every x. Captures of the approach show the result honestly: three or four
+ * ruler-flat white walls running off both sides of the frame, i.e. a hurdles
+ * track, which is the last big thing I have flagged as wrong with this level.
+ *
+ * The crossing does not need the whole wall to be low, though — only the middle of
+ * it. So the authored rise now applies across the crossing zone and grows out on
+ * the flanks, which turns each band into a ridge with a notch cut through it. Two
+ * things fall out of that for free:
+ *
+ *   - the silhouette stops being a straight line, and every band gets a different
+ *     one (the growth is seeded per band),
+ *   - the notch IS the crossing, so the shape of the obstacle now tells the player
+ *     where to cross from a long way off. That is the same job the portals do on a
+ *     gate band, done by the geometry instead of by furniture.
+ *
+ * The jump budget is untouched: `SADDLE_HALF_X` is wider than the +/-6 m the jump
+ * audit measures across, so every number `auditCourse` checks is still measured on
+ * a crest at exactly the authored rise. Higher flanks can only ever make a band
+ * harder to walk past, never easier, so the seal audits cannot regress either.
+ */
+const SADDLE_HALF_X = 6.5;
+/** Where the flank growth tops out. */
+const SADDLE_FULL_X = 19;
+/** Multiplier on the authored rise out on the flanks. 2.3 turns a 1.2 m step into
+ *  a 2.8 m spur — unwalkable, unjumpable, and clearly not the way through. */
+const SADDLE_FLANK_SCALE = 2.3;
+
+function saddleScale(seed: number, x: number): number {
+  const a = Math.abs(x);
+  if (a <= SADDLE_HALF_X) return 1;
+  const u = Math.min(1, (a - SADDLE_HALF_X) / (SADDLE_FULL_X - SADDLE_HALF_X));
+  // Smoothstep, so the notch has shoulders rather than corners.
+  const e = u * u * (3 - 2 * u);
+  // Seeded per-block wobble on top, so the spur is broken rather than moulded.
+  const wobble = crestJitter(seed + 97, x, -0.16, 0.16) * e;
+  return 1 + e * (SADDLE_FLANK_SCALE - 1) + wobble;
+}
+
 /** Crest variation allowed on a GATE band wall. The floor matters: the crest must
  *  clear a plug top (up to 1.35 m) by more than MAX_JUMP_RISE (2.44 m), i.e. stay
  *  above 3.79 m, and 4.4 - 0.3 = 4.1 does. */
@@ -612,8 +655,22 @@ export interface CourseSegment {
  *  crest of a block never rides more than ~0.5 m above the undulating snow it
  *  spans, which is what keeps the step-up honest at every x. */
 const BAND_SEG_W = 2.4;
-/** Coarser blocks out on the flanks, where the wall is scenery, not gameplay. */
-const BAND_FLANK_SEG_W = 6;
+/**
+ * Block width out on the flanks, where the wall is scenery rather than gameplay.
+ *
+ * Was 6 m, and a capture of the segment-2 approach shows what that produced: the
+ * gully walls climb steeply, each block's crest is flat, and 6 m of flat crest on
+ * rising ground is a step — so both flanks read as giant staircases marching up the
+ * hillsides. It is the single most artificial thing in the frame.
+ *
+ * The flanks cannot simply be made low: a player who scrambles up the gully wall
+ * (and PlayerSystem has no slope limit, so he can) must not be able to jump the
+ * band there, which means the crest has to stay more than MAX_JUMP_RISE above the
+ * ground the whole way out. 3 m blocks keep that guarantee and cut the step height
+ * on a 1:2 slope from ~3 m to ~1.5 m, so the crest follows the hillside instead of
+ * terracing it.
+ */
+const BAND_FLANK_SEG_W = 3;
 /** Modelled out to here; sealed with buried collider-only blocks beyond. */
 export const BAND_VISIBLE_X = BARRIER_VISIBLE_X;
 export const BAND_SEAL_X = BARRIER_SEAL_X;
@@ -679,8 +736,9 @@ export function bandBoxes(band: BandSpec, height: HeightFn = terrainHeight): Ban
     if (!visible) top = hi + BARRIER_SEAL_HALF_HEIGHT;
     else if (band.style === 'gate') {
       top = hi + BAND_GATE_RISE + crestJitter(band.seed, x0, GATE_CREST_LO, GATE_CREST_HI);
+    } else {
+      top = Math.max(front + band.rise * saddleScale(band.seed, (x0 + x1) / 2), hi + BAND_FLANK_CLEAR);
     }
-    else top = Math.max(front + band.rise, hi + BAND_FLANK_CLEAR);
 
     out.push({
       x0,

@@ -69,7 +69,11 @@ const TROUSER_DARK = 0x2d323b;
 const BOOT = 0x64492f;
 const BOOT_DARK = 0x412e1f;
 const SOLE = 0x27241f;
-const GLOVE = 0x7a5539;
+/** Mitten leather. Lifted from 0x7a5539: against snow at 90% albedo the old tone
+ *  bottomed out and both hands read as dark lumps on the end of the sleeves. */
+const GLOVE = 0x8f6742;
+/** Axe head and ferrule. */
+const STEEL = 0x8d949c;
 
 const CAP = 0xcf7519;
 const CAP_RIB = 0xa55a18;
@@ -664,7 +668,15 @@ export function buildCharacterMeshes(
   // work at all. At 1.038 the saffron covers both shoulder caps and the upper
   // chest below the wool, dives to the underarm at the sides, and is still a
   // raglan seam rather than a stripe.
-  const yokeY = (u: number): number => 1.044 - 0.38 * midline(u);
+  //
+  // AND THE DIVE IS 0.10, NOT 0.38. At 0.38 the "seam" reached y = 0.664 at the
+  // sides — the hem — so the saffron was not a yoke at all, it was the entire
+  // flank of the jacket. A front-on capture reads it as an orange smear across his
+  // chest and down his arms, which is what a play-tester called tan patches on the
+  // shoulders. 0.10 puts the seam at the underarm (0.94) where a raglan actually
+  // ends, so the saffron becomes two shoulder caps and a chest band: an accent
+  // against navy rather than half the costume.
+  const yokeY = (u: number): number => 1.044 - 0.1 * midline(u);
 
   const HEM_TOP = 0.704;
   const HEM_BOTTOM = 0.666;
@@ -1218,6 +1230,65 @@ export function buildCharacterMeshes(
   };
   boot(1);
   boot(-1);
+
+  /**
+   * THE DAYPACK.
+   *
+   * The chase camera looks at his BACK for essentially the whole run, and his back
+   * was a flat navy slab with a scarf tail on it — every piece of costume detail in
+   * this model (yoke, zip, pockets, face) is on surfaces the player almost never
+   * sees. A small climbing pack is the single highest-value thing that can go on the
+   * surface he does see: it breaks the silhouette at the shoulders, it reads
+   * instantly as "mountaineer", and it gives the walk cycle something that catches
+   * the light as he moves.
+   *
+   * Skinned to the chest bone so it swings with the torso rather than floating.
+   * +Z is his front, so the pack sits at negative z. Sized against a 1.42 m child:
+   * 23 cm wide, 32 cm tall, a daypack rather than an expedition haul bag.
+   */
+  {
+    const PACK = mixHex(GLOVE, BOOT_DARK, 0.45);
+    const PACK_LID = mixHex(GLOVE, BOOT_DARK, 0.2);
+    const STRAP = mixHex(BOOT_DARK, 0x000000, 0.25);
+    const packW: W = w(['chest', 0.85], ['neck', 0.15]);
+
+    // Main body, slightly wider at the bottom the way a loaded sack sits.
+    addBlob(leatherB, [0, 0.9, -0.112], [0.113, 0.15, 0.072], packW, PACK,
+      undefined, [0.06, 0, 0], (_x, y) => 0.72 + 0.28 * smoothstep(0.76, 1.02, y), sphereFine);
+    // Lid, overhanging the top of the sack.
+    addBlob(leatherB, [0, 1.008, -0.104], [0.104, 0.042, 0.07], packW, PACK_LID,
+      undefined, [0.14, 0, 0], 0.86, sphereFine);
+    // Rolled mat strapped under the lid: a horizontal that reads as kit, and the
+    // one light-toned element, so the pack does not go to a silhouette in shadow.
+    addBlob(leatherB, [0, 0.962, -0.166], [0.096, 0.026, 0.026], packW, CREAM,
+      undefined, [0, 0, 0], 0.8, sphereFine);
+
+    for (const side of [1, -1]) {
+      // Shoulder strap: over the trapezius and down to the chest.
+      addBlob(leatherB, [side * 0.062, 1.014, -0.03], [0.022, 0.028, 0.086], packW, STRAP,
+        undefined, [0.34, 0, 0], 0.78, sphereFine);
+      addBlob(leatherB, [side * 0.07, 0.952, 0.052], [0.02, 0.055, 0.018], packW, STRAP,
+        undefined, [-0.16, 0, side * 0.06], 0.82, sphereFine);
+      // Compression strap across the sack, with a buckle.
+      addBlob(leatherB, [side * 0.052, 0.9, -0.152], [0.02, 0.014, 0.05], packW, STRAP,
+        undefined, undefined, 0.84, sphereFine);
+    }
+    // Sternum strap, the detail that stops the two shoulder straps reading as
+    // stripes painted on his chest.
+    addBlob(leatherB, [0, 0.986, 0.068], [0.058, 0.012, 0.014], packW, STRAP,
+      undefined, undefined, 0.88, sphereFine);
+
+    /* ICE AXE, strapped diagonally across the sack. The one prop that says
+     * "climbing" rather than "hiking", and it sits exactly where the chase camera
+     * looks. Shaft leaning across the pack, head crossing it at the top: a diagonal
+     * over a boxy silhouette is what stops the pack reading as a parcel. */
+    addBlob(leatherB, [0.026, 0.912, -0.176], [0.012, 0.15, 0.012], packW,
+      mixHex(BOOT_DARK, CREAM, 0.22), undefined, [0.04, 0, 0.34], 0.9, sphereFine);
+    addBlob(leatherB, [-0.012, 1.028, -0.17], [0.05, 0.011, 0.014], packW, STEEL,
+      undefined, [0, 0, -0.22], 1, sphereFine);
+    addBlob(leatherB, [0.062, 0.79, -0.166], [0.012, 0.026, 0.012], packW, STEEL,
+      undefined, [0, 0, 0.34], 1, sphereFine);
+  }
 
   sphere.dispose();
   sphereFine.dispose();

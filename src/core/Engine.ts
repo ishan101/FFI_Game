@@ -219,7 +219,14 @@ export class Engine {
 
     camera.aspect = width / height;
     // Widen the vertical FOV on portrait phones so the framing is not claustrophobic.
-    camera.fov = camera.aspect < 1 ? 68 : 58;
+    // PORTRAIT DOES NOT GET A WIDER LENS. It used to take 68 degrees vertically on
+    // the theory that a tall frame should show more — but `fov` is the VERTICAL
+    // angle, so widening it shrinks everything in the frame while buying almost no
+    // horizontal view (at aspect 0.45, 68 vertical is still only 34 horizontal). A
+    // play-tester's verdict was simply "on mobile the character looks very small".
+    // 60 keeps a generous vertical sweep for a mountain that is mostly up and down,
+    // and CameraRigSystem pulls the boom in on narrow aspects to do the rest.
+    camera.fov = camera.aspect < 1 ? 60 : 58;
     camera.updateProjectionMatrix();
 
     for (const s of this.systems) {
