@@ -134,6 +134,24 @@ export const SHOTS = [
     `,
   },
   {
+    name: 'mobile-checkpoint',
+    intent:
+      'Checkpoint 1 with the question live, framed by the LIVE camera rig rather '
+      + 'than a hand-placed pose. Shoot this at --viewport=mobile: it is the frame '
+      + 'a play-tester sent with "on mobile the character is just lost after '
+      + 'checkpoint 1". The boy must be visible in it.',
+    setup: `
+      const { services } = g;
+      const t = services.need('terrain');
+      const p = services.need('player');
+      // Walk in from the staging point so the quiz arms exactly as it does in play.
+      p.teleport(new THREE.Vector3(0, t.height(0, -80), -80), Math.PI);
+      g.input.setVirtualStick(0, 1);
+    `,
+    /** Long enough for the arming beat, the framing blend and the boom to settle. */
+    settleFrames: 240,
+  },
+  {
     name: 'new-obstacles',
     intent:
       'The two new segment-2 mechanics in one frame: the plank (1.4 m timber span, '

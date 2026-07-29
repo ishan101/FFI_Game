@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { clamp, damp, saturate } from '../core/noise';
 import { CHECKPOINT_COUNT, PAD_RISE, PAD_W, answerZ, laneX } from '../game/layout';
-import type { CameraRigService, GameContext, System } from '../core/types';
+import type { CameraRigService, GameContext, PlayerService, System } from '../core/types';
 
 /**
  * Third-person spring rig with terrain-aware collision.
@@ -36,6 +36,8 @@ export class CameraRigSystem implements System, CameraRigService {
   readonly order = 900;
 
   private target: THREE.Object3D | null = null;
+  /** Kept so `recentre()` can read his velocity outside of `update`. */
+  private playerRef: PlayerService | null = null;
   private orbitYaw = 0;
   private orbitPitch = BASE_PITCH;
   private distance = BASE_DISTANCE;
@@ -60,6 +62,8 @@ export class CameraRigSystem implements System, CameraRigService {
   private frameCp = 0;
   /** True until the player takes the camera over with their own look input. */
   private frameAutoYaw = false;
+  /** Seconds since the player last touched the look control. */
+  private idleLook = 0;
   private framePullback = 0;
   /** World-space look-at offset produced by the framing solver. */
   private readonly frameAim = new THREE.Vector3();
@@ -68,6 +72,7 @@ export class CameraRigSystem implements System, CameraRigService {
 
   init(ctx: GameContext): void {
     const player = ctx.services.get('player');
+    this.playerRef = player ?? null;
     if (player) this.setTarget(player.object);
     ctx.services.set('cameraRig', this);
 
@@ -109,6 +114,32 @@ export class CameraRigSystem implements System, CameraRigService {
     this.cinematic = true;
   }
 
+  /**
+   * Snap the rig back behind the boy: default pitch, yaw down his direction of
+   * travel (or his facing when he is still), boom re-solved from scratch and the
+   * follow point cut rather than eased. This is the "FIND ME" button on the touch
+   * HUD and it must work from ANY state, including one where the boy is somehow
+   * off screen — so it deliberately does not consult the current pose at all.
+   */
+  recentre(): void {
+    this.orbitPitch = BASE_PITCH;
+    if (this.target) {
+      const p = this.playerRef?.velocity;
+      const yaw = p && Math.hypot(p.x, p.z) > 1.2
+        ? Math.atan2(-p.x, -p.z)
+        : this.target.rotation.y + Math.PI;
+      this.orbitYaw = yaw;
+      _desired.copy(this.target.position);
+      _desired.y += 1.15;
+      this.smoothTarget.copy(_desired);
+    }
+    this.frameAim.set(0, 0, 0);
+    this.framePullback = 0;
+    this.frameAutoYaw = false;
+    this.boomReady = false;
+    this.idleLook = 0;
+  }
+
   shake(amount: number, duration = 0.3): void {
     this.shakeAmount = Math.max(this.shakeAmount, amount);
     this.shakeTime = Math.max(this.shakeTime, duration);
@@ -138,6 +169,8 @@ export class CameraRigSystem implements System, CameraRigService {
     // The moment the player steers, the auto-recentre stands down for good (for
     // this question), so the camera can never be felt to push back.
     if (Math.abs(input.lookX) > 1e-5) this.frameAutoYaw = false;
+    const looking = Math.abs(input.lookX) > 1e-5 || Math.abs(input.lookY) > 1e-5;
+    this.idleLook = looking ? 0 : this.idleLook + dt;
 
     const player = ctx.services.get('player');
 
@@ -150,6 +183,15 @@ export class CameraRigSystem implements System, CameraRigService {
     if (!this.initialised) {
       this.smoothTarget.copy(_desired);
       this.initialised = true;
+    }
+    // TELEPORTS SNAP. A respawn moves the boy up to 150 m in one frame, and an
+    // exponential follow then spends a second or more crossing the mountain with
+    // the lens pointed at empty snow — during which the character is, from the
+    // player's side of the glass, gone. Anything past a few metres in one frame is
+    // not motion, it is a cut.
+    if (this.smoothTarget.distanceToSquared(_desired) > TELEPORT_SNAP * TELEPORT_SNAP) {
+      this.smoothTarget.copy(_desired);
+      this.boomReady = false;
     }
     // Vertical follow is looser than horizontal: it hides stair-stepping over
     // terrain while keeping horizontal tracking tight.
@@ -197,6 +239,17 @@ export class CameraRigSystem implements System, CameraRigService {
       );
       this.orbitYaw = dampAngle(this.orbitYaw, wantYaw, 2.2 * w, dt);
     }
+
+    /* THERE IS NO AUTOMATIC YAW RECENTRE, and there must not be.
+     * One was written here — ease the yaw round behind the boy after 1.4 s of no
+     * look input — and the playtest caught it immediately: 'the plank' (a 1.4 m
+     * timber span) became uncrossable, because MOVEMENT IS CAMERA-RELATIVE. Any
+     * yaw the rig applies on its own rotates what the player's stick means, and on
+     * a narrow crossing that walks him off the side. The checkpoint auto-yaw a few
+     * lines above cost us a whole gate for exactly this reason and had to be capped
+     * to ~7 degrees. The recovery a lost player needs is `recentre()`, which is
+     * bound to an explicit button and therefore never fires mid-jump.
+     */
 
     // Pull in when sprinting for a sense of speed, push out in the air.
     const speedZoom = player ? player.gait * 0.55 : 0;
@@ -256,6 +309,40 @@ export class CameraRigSystem implements System, CameraRigService {
       _look.addScaledVector(this.frameAim, w);
     }
     camera.lookAt(_look);
+
+    /* ---- THE GUARANTEE: the boy is never off screen ----
+     * A play-tester on a phone: "the character is just lost after checkpoint 1. I
+     * have not been able to figure out how to get the character back." A portrait
+     * viewport is aspect 0.45 against the 1.6 this rig was tuned and tested in,
+     * and the checkpoint framing solver aims the lens at a point ABOVE the boy to
+     * push the answer platforms out from under the question banner. Its clamp
+     * keeps him on screen in the geometry it solves for — but a clamp derived from
+     * one frame's camera position, applied to a lens that is itself still easing
+     * towards its target, is a promise about the limit and not about every frame
+     * on the way to it.
+     *
+     * So the promise is enforced instead of reasoned about: project him, and if he
+     * is outside the safe box, give up framing (that is only ever a nice-to-have)
+     * until he is back inside it. `lookAt(smoothTarget)` with no offset puts him
+     * dead centre by construction, so this terminates.
+     */
+    // The point that matters is where the boy ACTUALLY is, not the damped point
+    // the rig is following: during a teleport or a fast fall those differ by
+    // metres, and it is the real one the player is looking for.
+    _chest.copy(this.target.position);
+    _chest.y += 1.0;
+    for (let i = 0; i < 4; i++) {
+      _probe.copy(_chest).project(camera);
+      if (Math.abs(_probe.x) < SAFE_NDC_X && _probe.y > SAFE_NDC_LOW && _probe.y < SAFE_NDC_HIGH) {
+        break;
+      }
+      // Give up the checkpoint framing first — it is a nice-to-have — then walk
+      // the look point onto the boy himself, which centres him by construction.
+      this.frameAim.multiplyScalar(0.4);
+      _look.copy(this.smoothTarget).addScaledVector(this.frameAim, w).lerp(_chest, 0.5);
+      camera.lookAt(_look);
+      camera.updateMatrixWorld();
+    }
 
     if (this.shakeTime > 0 && !flags.reducedMotion) {
       this.shakeTime -= dt;
@@ -452,3 +539,17 @@ const _offset = new THREE.Vector3();
 const _dir = new THREE.Vector3();
 const _pos = new THREE.Vector3();
 const _look = new THREE.Vector3();
+const _probe = new THREE.Vector3();
+const _chest = new THREE.Vector3();
+
+/** One-frame movement past which the follow cuts instead of chasing. */
+const TELEPORT_SNAP = 6;
+
+/** The box the character must stay inside, in NDC. Narrower than the frame on
+ *  purpose: half a boy on the edge of the screen is still a lost boy. */
+const SAFE_NDC_X = 0.86;
+const SAFE_NDC_LOW = -0.86;
+/** The question banner owns the top of the frame, so the ceiling is well below 1.
+ *  In portrait that banner is a fifth of the screen. */
+const SAFE_NDC_HIGH = 0.45;
+

@@ -42,6 +42,7 @@ import {
   LAUNCH_RISE,
   LAUNCH_W,
   PAD_RISE,
+  PAD_W,
   WAYPOST_LEAD_Z,
   WAYPOST_X,
   answerZ,
@@ -51,6 +52,12 @@ import {
 import type { PlatformKit } from './platformKit';
 import { SHUFFLE_SEED } from './quiz';
 import { makeCheckpointPlateTexture } from './signage';
+
+/** Height of a lane's light column above the snow. Taller than the rampart crest
+ *  (4.8 m) plus the answer board above it, so it reads from the whole approach. */
+const GATE_SHAFT_H = 11;
+/** How far back up the route a lane's breadcrumb ribbon starts. */
+const GATE_RIBBON_LEAD = 17;
 
 export interface GateResources {
   kit: PlatformKit;
@@ -153,6 +160,40 @@ export class CheckpointGate {
         tag: `cp${index}-launch${slot}`,
         enabled: true,
       });
+    }
+
+    /* ---- finding the gate ----
+     * "Checkpoint 4 is just a big wall." It is: a 4.8 m rampart across the whole
+     * 68 m corridor with four 3 m openings in it, and a player who walks up to it
+     * anywhere except a lane sees nothing but ice. The answer boards DO stand
+     * above the crest, but only over the lanes — 8.7 m either side of the centre
+     * at most, which is a quarter of the corridor.
+     *
+     * So each lane gets the same two cues the traversal gates got, and for the
+     * same reason: a column of light rising out of the opening, visible over the
+     * wall from anywhere, and a breadcrumb ribbon on the snow leading from the
+     * corridor centre into the lane. Both are additive cards with no colliders and
+     * no shadow casting, so they cannot occlude a board or block a jump. */
+    for (let slot = 0; slot < 4; slot++) {
+      const x = laneX(slot);
+      const ground = res.height(x, az);
+      const shaft = res.kit.makeGateShaft(PAD_W, GATE_SHAFT_H);
+      shaft.position.set(x, ground, az);
+      this.group.add(shaft);
+
+      const pts: THREE.Vector3[] = [];
+      const at = (rx: number, rz: number): THREE.Vector3 =>
+        new THREE.Vector3(rx, res.height(rx, rz), rz);
+      const nearZ = lz + LAUNCH_D / 2 + 1.2;
+      pts.push(at(0, nearZ + GATE_RIBBON_LEAD));
+      for (let i = 1; i <= 6; i++) {
+        const u = i / 6;
+        const e = u * u * (3 - 2 * u);
+        pts.push(at(x * e, nearZ + GATE_RIBBON_LEAD * (1 - u)));
+      }
+      pts.push(at(x, nearZ));
+      const ribbon = res.kit.makeRouteRibbon(pts, 1.0);
+      if (ribbon) this.group.add(ribbon);
     }
 
     /* ---- the four answer plinths (order already fixed above) ---- */

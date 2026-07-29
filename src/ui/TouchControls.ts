@@ -80,6 +80,7 @@ export class TouchControls implements System {
         </div>
       </div>
       <div class="touch-jump" data-el="jump"><span>JUMP</span></div>
+      <button class="touch-recentre" data-el="recentre" type="button">FIND ME</button>
     `;
     // Must live inside #app: see uiRoot() for why body-mounting broke layering.
     uiRoot().appendChild(root);
@@ -95,6 +96,19 @@ export class TouchControls implements System {
     this.bindLook(this.lookZone);
     this.bindJump(this.jumpBtn);
     this.bindGlobalGuards();
+
+    /* THE WAY BACK. A play-tester on a phone: "the character is just lost after
+     * checkpoint 1. I have not been able to figure out how to get the character
+     * back." The look zone covers the whole screen, so any stray swipe moves the
+     * camera, and there was no reset — on a keyboard you can at least flick the
+     * mouse around until you find him. One tap now snaps the camera back behind
+     * the boy, whatever state it is in. */
+    const recentre = q('recentre');
+    this.listen(recentre, 'pointerdown', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      ctx.services.get('cameraRig')?.recentre();
+    });
 
     // Hybrid laptops report `isTouch` but are driven with a mouse; only reveal
     // (and only start intercepting) once a real touch arrives.

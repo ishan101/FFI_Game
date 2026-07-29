@@ -1570,8 +1570,37 @@ body {
    title screen's start button can never be shadowed by them. */
 .touch.is-playing .touch-look,
 .touch.is-playing .touch-move,
+.touch.is-playing .touch-recentre,
 .touch.is-playing .touch-jump {
   pointer-events: auto;
+}
+
+/* FIND ME: the camera recovery button. Sits above the jump button on the right,
+   small and quiet — it is an escape hatch, not a control. Declared after the look
+   zone so it is hit-tested above it, like the stick and JUMP. */
+.touch-recentre {
+  position: absolute;
+  right: calc(var(--safe-r) + 22px);
+  bottom: calc(var(--safe-b) + 152px);
+  min-height: 34px;
+  padding: 0 12px;
+  border: 1px solid rgba(255, 255, 255, 0.34);
+  border-radius: 17px;
+  background: rgba(12, 18, 26, 0.62);
+  color: #f2f6ff;
+  font: 700 11px/1 var(--font-ui, system-ui, sans-serif);
+  letter-spacing: 0.1em;
+  opacity: 0;
+  pointer-events: none;
+  touch-action: none;
+  transition: opacity 0.5s ease, transform 0.14s ease;
+}
+.touch.is-playing .touch-recentre {
+  opacity: 0.78;
+}
+.touch-recentre:active {
+  transform: scale(0.94);
+  background: rgba(255, 153, 51, 0.5);
 }
 
 /* Move zone: generous invisible area; the stick recentres under the thumb. */

@@ -450,18 +450,52 @@ export function makeCheckpointPlateTexture(
 
 /** Small tricolour pennant used on markers and rails. */
 export function makePennantTexture(anisotropy = 4): THREE.CanvasTexture {
-  const w = 128;
-  const h = 96;
+  // 256 x 171 keeps the 3:2 proportion of the national flag and leaves enough
+  // pixels for the chakra. At the old 128 x 96 there was no room for it, and a
+  // play-tester noticed exactly that: "the flags in the terrain do not have
+  // chakra". A tricolour without the wheel is not the flag of India, and there
+  // are dozens of these on route wands and portal bunting.
+  const w = 256;
+  const h = 171;
   const g = ctx2d(w, h);
   const bands = ['#ff9933', '#f7f7f7', '#138808'];
+  const band = h / 3;
   for (let i = 0; i < 3; i++) {
     g.fillStyle = bands[i];
-    g.fillRect(0, (i * h) / 3, w, h / 3);
+    g.fillRect(0, i * band, w, band);
   }
+
+  // THE ASHOKA CHAKRA. Navy #000080, centred in the white band, diameter three
+  // quarters of the band's height, 24 spokes — the same specification the
+  // player's own flag texture follows (see player/flag/flagTexture.ts).
+  const cx = w / 2;
+  const cy = band * 1.5;
+  const r = band * 0.375;
+  g.strokeStyle = '#000080';
+  g.fillStyle = '#000080';
+  g.lineWidth = Math.max(1.4, r * 0.075);
+  g.beginPath();
+  g.arc(cx, cy, r, 0, Math.PI * 2);
+  g.stroke();
+  // Hub.
+  g.beginPath();
+  g.arc(cx, cy, r * 0.14, 0, Math.PI * 2);
+  g.fill();
+  // 24 spokes, one pointing straight up, so the wheel is symmetric either way
+  // round — these cards are DoubleSide and are seen from both faces.
+  g.lineWidth = Math.max(0.9, r * 0.045);
+  for (let i = 0; i < 24; i++) {
+    const a = (i / 24) * Math.PI * 2 - Math.PI / 2;
+    g.beginPath();
+    g.moveTo(cx + Math.cos(a) * r * 0.16, cy + Math.sin(a) * r * 0.16);
+    g.lineTo(cx + Math.cos(a) * r * 0.94, cy + Math.sin(a) * r * 0.94);
+    g.stroke();
+  }
+
   // Frayed fly end.
   g.globalCompositeOperation = 'destination-out';
-  for (let i = 0; i < 8; i++) {
-    g.fillRect(w - 10 + (i % 3), (i * h) / 8, 10, h / 16);
+  for (let i = 0; i < 12; i++) {
+    g.fillRect(w - 16 + (i % 4) * 2, (i * h) / 12, 16, h / 22);
   }
   g.globalCompositeOperation = 'source-over';
   return finish(g, anisotropy);

@@ -417,6 +417,37 @@ export interface BarrierBox {
 type HeightFn = (x: number, z: number) => number;
 
 /**
+ * Deterministic per-block crest variation, in metres.
+ *
+ * Why the crests need it: a band is a continuous wall across the whole gully, and
+ * with every block authored at exactly `rise` above the ground the crest is a
+ * ruler-straight line 80 m long. Captures of the segment-2 approach read as a dam,
+ * or a fence, or a stadium — anything but a mountain. Varying the crest is the one
+ * change that breaks that silhouette without touching the seal.
+ *
+ * It is applied ONLY to unjumpable crests (gate walls and the checkpoint rampart).
+ * A step band's crest is its landing surface at every x, so varying it would vary
+ * the height of the jump the player is being asked for — and, worse, a crest that
+ * rises anywhere would have to be checked against the jump budget everywhere.
+ *
+ * Hashed from the block's own left edge, so it is stable across runs, stable
+ * between the runtime and the offline audits, and independent of iteration order.
+ */
+function crestJitter(seed: number, x0: number, lo: number, hi: number): number {
+  let h = (Math.round(x0 * 16) ^ Math.round(seed * 2654435761)) | 0;
+  h = Math.imul(h ^ (h >>> 15), 2246822519);
+  h = Math.imul(h ^ (h >>> 13), 3266489917);
+  const u = ((h ^ (h >>> 16)) >>> 0) / 4294967296;
+  return lo + u * (hi - lo);
+}
+
+/** Crest variation allowed on a GATE band wall. The floor matters: the crest must
+ *  clear a plug top (up to 1.35 m) by more than MAX_JUMP_RISE (2.44 m), i.e. stay
+ *  above 3.79 m, and 4.4 - 0.3 = 4.1 does. */
+const GATE_CREST_LO = -0.3;
+const GATE_CREST_HI = 1.2;
+
+/**
  * The barrier as a list of axis-aligned boxes. Shared by the runtime (which
  * turns each into a collider, and each visible one into a mesh) and by the
  * offline seal audit, so the thing that is asserted is literally the thing that
@@ -450,7 +481,12 @@ export function barrierBoxes(cp: number, height: HeightFn = terrainHeight): Barr
     out.push({
       x0,
       x1,
-      top: visible ? hi + BARRIER_HEIGHT : hi + BARRIER_SEAL_HALF_HEIGHT,
+      // Crest variation on the visible rampart only. Worst case 4.8 - 0.3 = 4.5 m
+      // over the ground, against a 2.44 m apex from the snow and 3.25 m from a
+      // plinth top: the seal audit's `minPillarOverPlinth` asserts this.
+      top: visible
+        ? hi + BARRIER_HEIGHT + crestJitter(cp * 131 + 7, x0, GATE_CREST_LO, GATE_CREST_HI)
+        : hi + BARRIER_SEAL_HALF_HEIGHT,
       bottom: visible ? lo - BARRIER_FOOT_DEPTH : lo - BARRIER_SEAL_HALF_HEIGHT,
       groundMin: lo,
       groundMax: hi,
@@ -641,7 +677,9 @@ export function bandBoxes(band: BandSpec, height: HeightFn = terrainHeight): Ban
 
     let top: number;
     if (!visible) top = hi + BARRIER_SEAL_HALF_HEIGHT;
-    else if (band.style === 'gate') top = hi + BAND_GATE_RISE;
+    else if (band.style === 'gate') {
+      top = hi + BAND_GATE_RISE + crestJitter(band.seed, x0, GATE_CREST_LO, GATE_CREST_HI);
+    }
     else top = Math.max(front + band.rise, hi + BAND_FLANK_CLEAR);
 
     out.push({
@@ -1074,10 +1112,21 @@ export function buildCourse(): CourseSegment[] {
       // strip is unreachable without first landing on the stone in front of it,
       // the seal audit sweeps a single plane and cannot know that — it reports a
       // walkable lane, and an audit that cries wolf is worse than no audit.
+      //
+      // AND NO OPEN GAPS. The first version had 1.3 m of bare snow between the
+      // stones. It was escapable (the stone tops are 1.15 m up against a 2.44 m
+      // apex) but it was a pit with ice on all four sides, and a play-tester who
+      // fell into one reported it as the character getting *inside* the obstacle —
+      // which is the correct reading. The gaps are now floored with a sunken tread
+      // 0.6 m below the stone tops: the hop is stone-to-stone as before, and a
+      // fluffed hop drops you 0.6 m onto a visible ledge you can see out of and
+      // jump straight back up from.
       steps: [
         { w: 2.6, d: 1.6, rise: 1.15 },
-        { d: 1.6, rise: 1.15, gap: 1.3 },
-        { d: 1.6, rise: 1.15, gap: 1.3 },
+        { d: 1.3, rise: 0.55, kind: 'ice' },
+        { d: 1.6, rise: 1.15 },
+        { d: 1.3, rise: 0.55, kind: 'ice' },
+        { d: 1.6, rise: 1.15 },
       ],
     });
     stepBand(b, 2, { u: 470, kind: 'pillar', rise: 1.45, d: 1.8, label: 'sastrugi 1' });

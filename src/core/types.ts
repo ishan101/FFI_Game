@@ -342,6 +342,10 @@ export interface CameraRigService {
   shake(amount: number, duration?: number): void;
   /** Hard-set a named debug/capture pose. */
   setPose(pos: THREE.Vector3, lookAt: THREE.Vector3): void;
+  /** Snap the rig back behind the character from any state. The touch HUD's
+   *  "FIND ME" button, and the only guaranteed recovery a phone player has if the
+   *  camera ends up somewhere they cannot swipe their way out of. */
+  recentre(): void;
   readonly cinematic: boolean;
 }
 

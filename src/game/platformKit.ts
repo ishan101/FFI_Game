@@ -155,19 +155,6 @@ function boxSoup(
   return g;
 }
 
-/**
- * How far either side of the route line a STEP band carries its route paint.
- *
- * Was 8.5 m, with a 1.15 m-tall course: a 17 m-wide striped panel on a wall that
- * is only 1.2-1.45 m tall, i.e. the marking WAS the obstacle. A capture of the
- * segment-2 approach showed two of them spanning the gully like roadworks
- * hoarding. 3.2 m matches the width of the landing mat on the crest, so the paint
- * marks the crossing and nothing else.
- */
-const CHEVRON_HALF_X = 2.1;
-/** Height of the paint flash on a step band: a lip stripe under the cornice, not
- *  a clad face. */
-const STEP_MARK_H = 0.26;
 /** Width of the vertical jamb stripe on each side of an opening. */
 const JAMB_W = 0.42;
 /** Beyond this |x| a band's crest is scenery rather than gameplay, and gets
@@ -189,28 +176,6 @@ const DRIFT_MAX_H = 0.4;
  * roughly the scale the terrain cliffs use, so the wall reads as cut mountain.
  */
 const WALL_UV_TILE = 4.2;
-
-/**
- * The chevron plates on the approach face of a band, clipped to the middle of the
- * corridor. `drop` lowers the course below the crest (the tall gate walls carry
- * theirs at head height, not 4.4 m up where nobody can read them).
- */
-function markedFaces(
-  blocks: ReadonlyArray<WallBlock>,
-  t: number,
-  drop: number,
-  height: number,
-): Array<{ x0: number; x1: number; y0: number; y1: number; z0: number; z1: number }> {
-  const out: Array<{ x0: number; x1: number; y0: number; y1: number; z0: number; z1: number }> = [];
-  for (const b of blocks) {
-    const x0 = Math.max(b.x0 + 0.02, -CHEVRON_HALF_X);
-    const x1 = Math.min(b.x1 - 0.02, CHEVRON_HALF_X);
-    if (x1 - x0 <= 0.05) continue;
-    const h = Math.min(height, Math.max(0.3, b.top - b.bottom - drop));
-    out.push({ x0, x1, y0: b.top - drop - h, y1: b.top - drop, z0: t, z1: t + 0.05 });
-  }
-  return out;
-}
 
 /**
  * Vertical jamb stripes hugging both sides of every opening: the doorframe. A
@@ -292,7 +257,7 @@ function crownBoxes(
     const n = Math.max(1, Math.round(w / 2.6));
     for (let i = 0; i < n; i++) {
       const cx = b.x0 + ((i + 0.5) * w) / n + (rand() - 0.5) * 0.4;
-      const cw = Math.min(w * 0.9, 0.9 + rand() * 1.5);
+      const cw = Math.min(w * 0.8, 0.6 + rand() * 0.9);
       const h = (0.35 + rand() * maxRise) * (0.5 + reach);
       const dz = (rand() - 0.5) * t * 0.5;
       const halfD = t * (0.55 + rand() * 0.35);
@@ -898,24 +863,25 @@ export class PlatformKit {
       g.add(skirt);
     }
 
-    // Chevron course on the approach face, hugging the crest — but ONLY across
-    // the middle of the corridor. Painting all 80 m of wall turned the whole
-    // mountainside into orange zigzags at distance and said nothing about where
-    // to cross; a marked strip on the route line says "cross HERE".
-    const chevrons = new THREE.Mesh(
-      this.geo(boxSoup(markedFaces(blocks, t, capH, STEP_MARK_H), 1.1)),
-      this.routeMark,
-    );
-    chevrons.receiveShadow = true;
-    g.add(chevrons);
+    // NO PAINT ON A STEP BAND. There were chevrons here, then a saffron flash
+    // where the chevrons had been, and a capture shows why neither belongs: a
+    // horizontal painted strip across a low white wall reads as a rusted steel
+    // plate bolted to it, three times over, right where the player is looking.
+    // A step band does not need to be found — its crest runs the whole corridor
+    // and can be crossed anywhere. What it needs to say is WHICH WAY IS FORWARD,
+    // and the snow cornice overhanging the approach face, the glowing landing mat
+    // on the crest and the pair of flagged wands in front of it all say that
+    // without painting anything. Route paint is now used only on the jambs of a
+    // gate opening, where it frames a door.
 
-    // Broken ridge out on the flanks, clean snow on the crossing line.
-    const crown = crownBoxes(blocks, t, seed + 401, FLANK_ROUGH_X, 1.5);
-    if (crown.length > 0) {
-      const rocks = new THREE.Mesh(this.geo(boxSoup(crown, 2.2)), this.bodyMaterial(kind));
-      rocks.castShadow = rocks.receiveShadow = true;
-      g.add(rocks);
-    }
+    // NO CROWN BLOCKS ON A STEP BAND. They were added here to break up the
+    // ruler-flat crest, and a play-tester's screenshots show what that actually
+    // did: a step band's crest IS the landing surface, at every x, so decoration
+    // standing proud of it is decoration the player lands INSIDE. He photographed
+    // himself buried to the knees in blue ice blocks and reported "the character
+    // just gets inside them". Anything above a landable crest is a bug. The
+    // silhouette on a step band comes from the snow cornice and the drift instead,
+    // both of which stay below the crest by construction.
 
     return g;
   }
@@ -983,7 +949,7 @@ export class PlatformKit {
 
     // Broken ice standing on the crest, everywhere except right beside the
     // openings — the contrast is what makes an opening findable.
-    const crown = crownBoxes(blocks, t, seed + 613, FLANK_ROUGH_X, 1.9);
+    const crown = crownBoxes(blocks, t, seed + 613, FLANK_ROUGH_X, 1.15);
     if (crown.length > 0) {
       const rocks = new THREE.Mesh(this.geo(boxSoup(crown, 2.2)), this.bodyMaterial(kind));
       rocks.castShadow = rocks.receiveShadow = true;
@@ -1103,6 +1069,22 @@ export class PlatformKit {
     g.add(shaft);
 
     return g;
+  }
+
+  /**
+   * Just the light column from a portal, on its own: the checkpoint ramparts want
+   * the "cross here" beacon but not the buttress towers, because each of their
+   * four openings already carries an answer board standing above the crest and a
+   * pair of towers per lane would wall the quiz in.
+   */
+  makeGateShaft(openW: number, height: number): THREE.Mesh {
+    const shaft = new THREE.Mesh(
+      this.geo(new THREE.CylinderGeometry(openW * 0.34, openW * 0.46, height, 10, 1, true)),
+      this.shaftMaterial(),
+    );
+    shaft.position.y = height / 2;
+    shaft.renderOrder = 2;
+    return shaft;
   }
 
   /**
