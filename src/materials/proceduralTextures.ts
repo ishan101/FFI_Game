@@ -395,11 +395,21 @@ export function makeIceTextures(
   const n = new Simplex(4409);
   const period = 4;
 
-  // Shear planes. Frequency is deliberately anisotropic: 3.1 across x against
-  // 0.35 along y, so the bands run up the wall face rather than making a plaid.
+  // Shear planes. Frequency is deliberately anisotropic so the bands run up the
+  // wall face rather than making a plaid.
+  //
+  // FREQUENCY AND WARP ARE BOTH UP, AND THE BANDS ARE SOFTER. At 3.1 bands per
+  // period-4 tile on a 4.2 m wall tile, one band was ~34 cm wide and dead
+  // straight — which is not glacier shear, it is planking, and a capture of a gate
+  // wall showed exactly that: blue vertical stripes at regular spacing. 7.4 bands
+  // with a warp comparable to a band's own width gives folded, interrupted planes
+  // at ~14 cm, which reads as grain instead of as joinery.
   const shear = bakeField(size, period, (x, y) => {
-    const warp = fbm2(n, x * 0.35, y * 0.55 + 9, { octaves: 2 }) * 0.5;
-    return Math.sin((x + warp) * Math.PI * 3.1) * 0.5 + 0.5;
+    const warp = fbm2(n, x * 1.1, y * 0.8 + 9, { octaves: 3 }) * 1.1;
+    const bands = Math.sin((x + warp) * Math.PI * 7.4) * 0.5 + 0.5;
+    // Only part of the surface is banded at all; the rest is massive ice.
+    const mask = saturate(fbm2(n, x * 0.5 - 4, y * 0.5 + 2, { octaves: 2 }) * 1.6 + 0.35);
+    return bands * mask;
   });
 
   // Trapped-air clouds: large, soft, and only covering part of the surface, so
@@ -422,7 +432,7 @@ export function makeIceTextures(
     const b = bubbles[i];
     const j = joints[i];
     // Clear ice is the darker, bluer end; bubble-rich ice is the pale end.
-    const tone = 0.58 + b * 0.1 + s * 0.035;
+    const tone = 0.58 + b * 0.1 + s * 0.022;
     // Joints lose some sky but are not black holes — the same mistake the rock
     // texture documents at length.
     const shade = 1 - j * 0.22;
@@ -437,7 +447,7 @@ export function makeIceTextures(
     // Alpha carries roughness: bubble-rich ice is matte, clear ice is glassy.
     albedoData[i * 4 + 3] = byte(0.14 + b * 0.34 + j * 0.2);
     // Relief: shear planes stand proud where the ice is harder, joints cut in.
-    height[i] = s * 0.9 + b * 0.35 - j * 0.5;
+    height[i] = s * 0.5 + b * 0.45 - j * 0.5;
   }
 
   const normalData = new Uint8Array(size * size * 4);

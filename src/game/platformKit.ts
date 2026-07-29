@@ -802,6 +802,15 @@ export class PlatformKit {
     g.add(cap);
 
 
+    /* NO FACE RELIEF EITHER. I tried it — scoured ribs of ice on the approach
+     * face, 5 cm proud, to break up the repetitive white terraces — and the capture
+     * was unambiguous: at 1.4 m spacing on a 1.2 m wall they read as blue picket
+     * planks nailed across every band, which is worse than the flat wall was. The
+     * repetition on these bands is a LEVEL problem (a row of full-width walls) and
+     * it cannot be papered over with surface detail. Anything that lands on a step
+     * band's face has to survive being seen from two metres, three times in a row.
+     */
+
     // NO PAINT ON A STEP BAND. There were chevrons here, then a saffron flash
     // where the chevrons had been, and a capture shows why neither belongs: a
     // horizontal painted strip across a low white wall reads as a rusted steel

@@ -704,7 +704,12 @@ const _dirSeen = new THREE.Vector3();
 
 /** Pitch offsets tried when the boom is blocked, in radians. First entry is zero:
  *  the authored pitch is always preferred, and the lens only climbs if it has to. */
-const PITCH_ESCAPES = [0, 0.28, 0.56, 0.85, 1.15];
+/* Finer than it was. The ladder used to jump 0.28 rad (16 deg) at a time, so the
+ * first rung that cleared a wall usually overshot and the last-resort rung read as
+ * a bird's-eye view — which I flagged as ugly at the end of the last round. Small
+ * rungs low down mean the lens climbs the minimum it needs to, and the coarse rungs
+ * only come into play when nothing gentle works. */
+const PITCH_ESCAPES = [0, 0.1, 0.2, 0.32, 0.46, 0.62, 0.82, 1.05, 1.3];
 /** Hard ceiling while escaping. Past this the view is effectively top-down, which
  *  is ugly but always legible — and it is the last resort, not the first. */
 const PITCH_ESCAPE_MAX = 1.4;
