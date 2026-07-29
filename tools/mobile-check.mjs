@@ -309,14 +309,25 @@ results.push(await probe('approaching checkpoint 2', -224, 480, true));
  * lens movements whose directions oppose each other, with the boy nearly still, so
  * ordinary camera follow and player motion cannot be mistaken for it.
  */
-async function flicker(name, x, z) {
+async function flicker(name, x, z, armQuiz = false) {
   const r = await page.evaluate(async (o) => {
     const g = window.__game;
     const THREE = g.THREE;
     const player = g.services.need('player');
     const terrain = g.services.need('terrain');
     const input = g.input;
-    g.services.need('director').restart();
+    const director = g.services.need('director');
+    director.restart();
+    if (o.armQuiz) {
+      // Walk in until the question is up, then jump the player forward past the
+      // plinths WITHOUT answering, which is the state the bug report was in.
+      player.teleport(new THREE.Vector3(0, terrain.height(0, -84), -84), Math.PI);
+      for (let i = 0; i < 300 && !director.currentQuestion; i++) {
+        input.setVirtualStick(0, 1);
+        g.advance(1 / 60, 1);
+      }
+      input.setVirtualStick(0, 0);
+    }
     player.teleport(new THREE.Vector3(o.x, terrain.height(o.x, o.z) + 0.4, o.z), Math.PI);
     g.settle(40, 1 / 60);
 
@@ -324,6 +335,17 @@ async function flicker(name, x, z) {
     const prev = cam.position.clone();
     const step = new THREE.Vector3();
     const lastStep = new THREE.Vector3();
+    /* AND THE AIM. The first version of this test watched the lens POSITION only,
+       and missed the bug completely for four rounds: the checkpoint framing and the
+       on-screen guarantee both write the LOOK-AT point, not the position. The lens
+       sits perfectly still while the picture whips between two directions — which is
+       exactly what a rolling-shutter photo of the screen showed, two scenes banded
+       into one frame. */
+    const fwd = new THREE.Vector3();
+    const prevFwd = new THREE.Vector3(0, 0, -1).applyQuaternion(cam.quaternion);
+    let lastTurn = 0;
+    let aimReversals = 0;
+    let worstTurn = 0;
     let reversals = 0;
     let worst = 0;
     let sumMove = 0;
@@ -353,20 +375,36 @@ async function flicker(name, x, z) {
         }
       }
       lastStep.copy(step);
+
+      // Angular step of the view direction, signed by which way it swung.
+      fwd.set(0, 0, -1).applyQuaternion(cam.quaternion);
+      const turn = fwd.angleTo(prevFwd);
+      const sign = fwd.x - prevFwd.x + (fwd.y - prevFwd.y) >= 0 ? 1 : -1;
+      const signed = turn * sign;
+      if (i > 2 && turn > o.minTurn && Math.abs(lastTurn) > o.minTurn
+        && Math.sign(signed) !== Math.sign(lastTurn)) {
+        aimReversals++;
+        if (turn > worstTurn) worstTurn = turn;
+      }
+      lastTurn = signed;
+      prevFwd.copy(fwd);
     }
     input.setVirtualStick(0, 0);
     return {
       reversals,
+      aimReversals,
+      worstTurnDeg: +((worstTurn * 180) / Math.PI).toFixed(2),
       worst: +worst.toFixed(3),
       avgMove: +(sumMove / o.frames).toFixed(4),
       maxStep: +maxStep.toFixed(3),
       frames: o.frames,
     };
-  }, { x, z, frames: 600, minStep: 0.05 });
+  }, { x, z, frames: 600, minStep: 0.05, minTurn: 0.004, armQuiz });
 
   console.log(
-    `  ${name.padEnd(38)} reversals ${String(r.reversals).padStart(4)}/${r.frames}` +
-    `  worst reversal ${r.worst.toFixed(3)} m  largest single jump ${r.maxStep.toFixed(3)} m`,
+    `  ${name.padEnd(34)} reversals/${r.frames}:` +
+    `  lens ${String(r.reversals).padStart(3)}  AIM ${String(r.aimReversals).padStart(4)}` +
+    ` (worst swing ${r.worstTurnDeg.toFixed(2)} deg)  largest lens jump ${r.maxStep.toFixed(3)} m`,
   );
   return r;
 }
@@ -417,10 +455,18 @@ console.log('\ncamera stability (opposing lens movements = flicker):');
 const flickers = [];
 /* Right up against geometry, which is where the boom has to fight for a pose. */
 flickers.push(await flicker('just past checkpoint 1 rampart', -2.4, -99));
+/* THE CASE THE EARLIER VERSION OF THIS TEST MISSED. A play-tester photographed a
+   frame containing two different camera poses at once — a phone's rolling shutter
+   catching alternating frames — with the quiz banner LIVE and the objective marker
+   already reading "JUMP UP", i.e. the question still armed while he stood well past
+   the answer plinths. Checkpoint framing aims the lens BACK at those plinths, the
+   on-screen guarantee then drags the aim forward onto the boy, and neither
+   remembers what the other did, so they trade the pose every frame for ever. */
+flickers.push(await flicker('quiz armed, 25 m past the pads', 0, -121, true));
 flickers.push(await flicker('against the summit gate wall', 0, -486));
 flickers.push(await flicker('on a step band crest', 0, -120));
 flickers.push(await flicker('open snow (control)', 0, -60));
-const reversals = flickers.reduce((a, r) => a + r.reversals, 0);
+const reversals = flickers.reduce((a, r) => a + r.reversals + r.aimReversals, 0);
 
 /* The objective marker: it is a DOM element driven from the render loop, so the
    only honest check is to read it back out of the document after some play. */

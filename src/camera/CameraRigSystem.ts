@@ -68,6 +68,9 @@ export class CameraRigSystem implements System, CameraRigService {
   private frameCp = 0;
   /** True until the player takes the camera over with their own look input. */
   private frameAutoYaw = false;
+  /** How much of the checkpoint framing has been withdrawn to keep the boy on
+   *  screen, 0..1, damped and persistent. See the guarantee in `update`. */
+  private frameGiveUp = 0;
   /** Seconds since the player last touched the look control. */
   private idleLook = 0;
   private framePullback = 0;
@@ -217,7 +220,14 @@ export class CameraRigSystem implements System, CameraRigService {
 
     /* ---- checkpoint framing blend ---- */
     if (this.frameHold > 0) this.frameHold = Math.max(0, this.frameHold - dt);
-    const framing = this.frameArmed || this.frameHold > 0;
+    /* Framing exists to show the four answer plinths that are AHEAD of the player.
+     * Once he is past them it is aiming the lens backwards over his shoulder, which
+     * is both useless and the exact condition that started the pose fight above: a
+     * play-tester's photo shows the quiz banner live with the objective marker
+     * already reading "JUMP UP", i.e. him standing 25 m beyond the pads. */
+    const padPlane = answerZ(clamp(Math.round(this.frameCp), 0, CHECKPOINT_COUNT - 1));
+    const pastPads = this.smoothTarget.z < padPlane - FRAME_PAST_PADS;
+    const framing = (this.frameArmed || this.frameHold > 0) && !pastPads;
     this.frameWeight = damp(this.frameWeight, framing ? 1 : 0, framing ? 2.6 : 3.4, dt);
     if (this.frameWeight < 1e-3) this.frameWeight = 0;
     // Smoothstep on top of the exponential blend: no velocity step at either end.
@@ -413,9 +423,23 @@ export class CameraRigSystem implements System, CameraRigService {
 
     /* ---- where to look ---- */
     _look.copy(this.smoothTarget);
+    // `frameGiveUp` is how much the framing has been withdrawn because it could
+    // not keep the boy on screen. It PERSISTS, which is the whole point — see the
+    // note on the guarantee below.
+    let wEff = w * (1 - this.frameGiveUp);
     if (w > 0) {
       this.solveFrameAim(ctx, _pos, padZ);
-      _look.addScaledVector(this.frameAim, w);
+      // The solved aim is a target, not a pose: damping it means that even if the
+      // solver and the guarantee disagree, the view drifts between them instead of
+      // snapping. An 83-degree snap every other frame is what a play-tester
+      // photographed — two scenes banded into one frame by his phone's rolling
+      // shutter.
+      this.frameAim.x = damp(this.frameAim.x, _aimSolved.x, FRAME_AIM_RATE, dt);
+      this.frameAim.y = damp(this.frameAim.y, _aimSolved.y, FRAME_AIM_RATE, dt);
+      this.frameAim.z = damp(this.frameAim.z, _aimSolved.z, FRAME_AIM_RATE, dt);
+      _look.addScaledVector(this.frameAim, wEff);
+    } else {
+      this.frameAim.set(0, 0, 0);
     }
     camera.lookAt(_look);
 
@@ -440,24 +464,44 @@ export class CameraRigSystem implements System, CameraRigService {
     // metres, and it is the real one the player is looking for.
     _chest.copy(this.target.position);
     _chest.y += 1.0;
+    let giveUpTarget = 0;
     for (let i = 0; i < SAFE_ITERATIONS; i++) {
       _probe.copy(_chest).project(camera);
       if (Math.abs(_probe.x) < SAFE_NDC_X && _probe.y > SAFE_NDC_LOW && _probe.y < SAFE_NDC_HIGH) {
         break;
       }
-      // Give up the checkpoint framing first — it is a nice-to-have — then walk
-      // the look point onto the boy himself, which centres him by construction.
-      // The last iteration goes all the way, so the loop cannot run out of
-      // attempts with him still off screen (which it did: a portrait mash test
-      // measured two such frames when the boy was moving fast during a pose
-      // change).
-      this.frameAim.multiplyScalar(0.4);
+      /*
+       * THE FIGHT THAT CAUSED THE FLICKER, AND WHY IT IS OVER.
+       *
+       * This loop withdraws the checkpoint framing when it would push the boy off
+       * screen. It used to do that by scaling `this.frameAim` down — and
+       * `solveFrameAim` rebuilds `frameAim` from scratch at the top of the next
+       * frame, so the correction was thrown away every single frame. Framing shoved
+       * the aim back at the answer plinths, the guarantee dragged it onto the boy,
+       * neither remembered the other, and the view alternated between two poses for
+       * as long as the state lasted. Measured: 170 reversals in 600 frames, worst
+       * swing 83 degrees. A play-tester photographed the result and his phone's
+       * rolling shutter banded two of those poses into one image.
+       *
+       * The withdrawal is now a PERSISTENT value (`frameGiveUp`) that rises fast and
+       * decays slowly. This frame still gets its immediate correction — the boy must
+       * be on screen now, not in half a second — but the decision is remembered, so
+       * the framing cannot come straight back and start the cycle again.
+       */
+      giveUpTarget = 1;
+      wEff *= 0.4;
       const last = i === SAFE_ITERATIONS - 1;
-      _look.copy(this.smoothTarget).addScaledVector(this.frameAim, w)
+      _look.copy(this.smoothTarget).addScaledVector(this.frameAim, wEff)
         .lerp(_chest, last ? 1 : 0.5);
       camera.lookAt(_look);
       camera.updateMatrixWorld();
     }
+    this.frameGiveUp = damp(
+      this.frameGiveUp,
+      giveUpTarget,
+      giveUpTarget > this.frameGiveUp ? GIVE_UP_RISE : GIVE_UP_FALL,
+      dt,
+    );
 
     if (this.shakeTime > 0 && !flags.reducedMotion) {
       this.shakeTime -= dt;
@@ -542,7 +586,7 @@ export class CameraRigSystem implements System, CameraRigService {
     phi = Math.max(phi, elevPlayer);
 
     const ay = camPos.y + Math.tan(phi) * dHoriz;
-    this.frameAim.set(
+    _aimSolved.set(
       ax - this.smoothTarget.x,
       clamp(ay - this.smoothTarget.y, 0, FRAME_MAX_LIFT),
       az - this.smoothTarget.z,
@@ -736,6 +780,8 @@ const FRAME_YAW_REF_DIST = 20;
 const FRAME_YAW_MAX_X = 8;
 /** Allowance for the answer board standing on top of each plinth. */
 const FRAME_PAD_HEADROOM = 1.8;
+/** Metres past the answer plinths at which checkpoint framing switches off. */
+const FRAME_PAST_PADS = 3;
 
 const _desired = new THREE.Vector3();
 const _offset = new THREE.Vector3();
@@ -764,6 +810,7 @@ const CLOSE_BOOM = 1.15;
  *  accepted pose is never grazing the surface it just escaped. */
 const ESCAPE_MIN_BOOM = 2.6;
 const _chest = new THREE.Vector3();
+const _aimSolved = new THREE.Vector3();
 
 /** How far from the boy a collider has to be before it cannot possibly occlude
  *  him or the boom. */
@@ -787,6 +834,14 @@ const TELEPORT_SNAP = 6;
 
 /** The box the character must stay inside, in NDC. Narrower than the frame on
  *  purpose: half a boy on the edge of the screen is still a lost boy. */
+/** How fast the framing aim follows its solved target. Low enough that solver and
+ *  guarantee can never trade an instant snap between two poses. */
+const FRAME_AIM_RATE = 5;
+/** The withdrawal rises fast (the boy must be visible NOW) and lets go slowly (so
+ *  the framing cannot immediately re-provoke it). The asymmetry is the hysteresis. */
+const GIVE_UP_RISE = 9;
+const GIVE_UP_FALL = 0.45;
+
 const SAFE_ITERATIONS = 5;
 const SAFE_NDC_X = 0.86;
 const SAFE_NDC_LOW = -0.86;
