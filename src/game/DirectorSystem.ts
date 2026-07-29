@@ -48,6 +48,7 @@ import {
   CHECKPOINT_Z,
   MAX_AUTHORED_STEP_UP,
   MAX_JUMP_RISE,
+  PAD_D,
   PAD_RISE,
   PLAYER_RADIUS,
   POLE_HEIGHT,
@@ -79,6 +80,10 @@ import {
   makeWaySignTexture,
 } from './signage';
 import { TraversalCourse } from './traversal';
+
+/** How far past the gate's far face the far-face rule fires. Small: the point is
+ *  to catch him as he leaves, not a metre later when he is already gone. */
+const COMMIT_MARGIN_Z = 0.15;
 
 /** Slack in metres past a crossing before the objective marker moves on to the
  *  next one. Wide enough that standing on the far lip of a landing does not make
@@ -764,6 +769,28 @@ export class DirectorSystem implements System, GameDirectorService, DirectorInte
       for (const p of gate.platforms) p.releaseCommit();
     } else if (gate.platforms[standing].tickCommit(dt)) {
       this.resolve(gate, standing);
+      return;
+    }
+
+    /*
+     * THE FAR-FACE RULE. An answer plinth plugs its opening in the rampart, so a
+     * player standing on one is already level with the gate plane: everything that
+     * stops him is now behind him. If he leaves through the far side before the
+     * commit timer has run — which is exactly what happens when he lands and
+     * immediately jumps again, and every player crossing this level is mashing jump
+     * — then nothing was ever judged and he simply carries on up the mountain. A
+     * play-tester did that at checkpoint 1 with a WRONG answer and reported it.
+     *
+     * So passing the far face commits whatever he last touched. It cannot fire
+     * without contact (`lastTouched` starts at -1 and only poll() sets it), and it
+     * cannot fire for a player who has not reached the gate, because the rampart
+     * is 4.8 m tall and there is no other way to that side of this plane.
+     */
+    if (gate.lastTouched >= 0) {
+      const farFace = answerZ(this.checkpointIndex) - PAD_D / 2;
+      if (player.position.z < farFace - COMMIT_MARGIN_Z) {
+        this.resolve(gate, gate.lastTouched);
+      }
     }
   }
 

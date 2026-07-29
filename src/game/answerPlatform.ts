@@ -34,8 +34,24 @@ import {
 import type { PlatformKit, PlinthParts } from './platformKit';
 import { BOARD_GAIN } from './signage';
 
-/** Seconds the player must stay on a plinth before the answer is committed. */
-export const COMMIT_TIME = 0.38;
+/**
+ * Seconds of contact before the answer is committed.
+ *
+ * Was 0.38, and that was a hole in the game: a play-tester landed on a WRONG plinth
+ * at checkpoint 1 and carried straight on up the mountain. Because a plinth PLUGS
+ * its opening in the rampart, standing on one already puts you level with the gate
+ * plane — so if the verdict has not been reached by the time you leave the far side,
+ * there is nothing left to stop you. And a player crossing this level is mashing
+ * the jump button, so he is airborne most of the time and almost never grounded for
+ * a third of a second in one go.
+ *
+ * 0.22 s is still a readable "locking in" beat, still identical for right and wrong
+ * answers (so the timing never leaks which platform is correct), and it is now
+ * backed by a hard rule in DirectorSystem: crossing the far face of the gate
+ * commits whatever you last touched. The timer is the nicety; that rule is the
+ * guarantee.
+ */
+export const COMMIT_TIME = 0.22;
 
 const RIM_IDLE = new THREE.Color(0xff9933);
 const RIM_COMMIT = new THREE.Color(0xffe9b0);

@@ -91,6 +91,8 @@ export class CheckpointGate {
   order: number[] = [0, 1, 2, 3];
   armed = false;
   cleared = false;
+  /** Last plinth the player stood on while this gate was armed, or -1. */
+  lastTouched = -1;
 
   private readonly res: GateResources;
   private attempt = 0;
@@ -186,8 +188,11 @@ export class CheckpointGate {
         new THREE.Vector3(rx, res.height(rx, rz), rz);
       const nearZ = lz + LAUNCH_D / 2 + 1.2;
       pts.push(at(0, nearZ + GATE_RIBBON_LEAD));
-      for (let i = 1; i <= 6; i++) {
-        const u = i / 6;
+      // ~1.2 m sampling; see the note in traversal.ts about chords cutting through
+      // drifted snow between samples.
+      const steps = Math.max(6, Math.round(GATE_RIBBON_LEAD / 1.2));
+      for (let i = 1; i <= steps; i++) {
+        const u = i / steps;
         const e = u * u * (3 - 2 * u);
         pts.push(at(x * e, nearZ + GATE_RIBBON_LEAD * (1 - u)));
       }
@@ -269,6 +274,7 @@ export class CheckpointGate {
     this.shuffle();
     this.armed = false;
     this.cleared = false;
+    this.lastTouched = -1;
     this.lanternTarget = 0.12;
     // The gate closes again. Only ever called on a checkpoint that has NOT been
     // cleared (a re-arm after death) or on a full restart, so a solved gate is
@@ -310,6 +316,12 @@ export class CheckpointGate {
         break;
       }
     }
+    // Remember the last plinth he was actually on. If he leaves through the far
+    // side of the gate before the commit timer has run, THAT is the answer he
+    // gave — see the far-face rule in DirectorSystem. Without this, hopping onto a
+    // plinth and immediately jumping onward answered nothing at all and walked
+    // straight past the quiz.
+    if (standing >= 0) this.lastTouched = standing;
     for (let i = 0; i < 4; i++) {
       const p = this.platforms[i];
       if (p.answered) continue;

@@ -344,6 +344,31 @@ export class PlatformKit {
    */
   private decalOrder = { mat: 200, ribbon: 400, shaft: 600, halo: 800, badge: 1000, stamp: 1200 };
 
+  /**
+   * DEPTH POLICY FOR GROUND AND SURFACE DECALS.
+   *
+   * Every overlay in this kit lies a few centimetres above the surface it marks: the
+   * landing mats 4 cm over a crest, the breadcrumb ribbons 4.5 cm over the snow, the
+   * plinth halo 3.5 cm over the plinth. On a desktop depth buffer that is plenty. On
+   * a phone it is not: the depth range here is 0.15 m to 6 km, and at 100 m out the
+   * quantisation on a 16-bit depth buffer is coarser than the gap — so the decal and
+   * the ground it sits on land in the same depth bucket and which one wins changes
+   * with the camera. That is a shimmer across large areas of the screen that starts
+   * as soon as a decal is in view and never stops, which is what a play-tester is
+   * seeing from the first hurdle onwards.
+   *
+   * `polygonOffset` biases the decal's depth in hardware rather than relying on the
+   * geometric gap, which is the standard fix and costs nothing. The gaps are also
+   * roughly doubled, and the ribbons are sampled finely enough that they follow the
+   * snow instead of cutting through it between samples.
+   */
+  private decalDepth<T extends THREE.Material>(m: T): T {
+    m.polygonOffset = true;
+    m.polygonOffsetFactor = -4;
+    m.polygonOffsetUnits = -8;
+    return m;
+  }
+
   /** Next unique draw order for a transparent overlay. See `decalOrder`. */
   nextDecalOrder(kind: 'mat' | 'ribbon' | 'shaft' | 'halo' | 'badge' | 'stamp'): number {
     return this.decalOrder[kind]++;
@@ -550,7 +575,7 @@ export class PlatformKit {
     group.add(rim);
 
     // Halo: a flat additive card lying on the landing surface.
-    const glowMaterial = new THREE.MeshBasicMaterial({
+    const glowMaterial = this.decalDepth(new THREE.MeshBasicMaterial({
       map: this.glowTex,
       color: 0xffb457,
       transparent: true,
@@ -558,14 +583,14 @@ export class PlatformKit {
       blending: THREE.AdditiveBlending,
       depthWrite: false,
       side: THREE.DoubleSide,
-    });
+    }));
     // Narrow across the lane, long along it: rotated -90 about X the plane's
     // width maps to world x and its height to world z, so this spills the halo
     // out of the rampart's opening towards the approach instead of burying half
     // of it inside the ice pillars either side.
     const glow = new THREE.Mesh(this.geo(new THREE.PlaneGeometry(w * 1.02, d * 2.4)), glowMaterial);
     glow.rotation.x = -Math.PI / 2;
-    glow.position.y = 0.035;
+    glow.position.y = 0.085;
     glow.renderOrder = this.decalOrder.mat++;
     group.add(glow);
 
@@ -1077,7 +1102,7 @@ export class PlatformKit {
       const v0 = run / width;
       const v1 = (run + len) / width;
       run += len;
-      const y = 0.045;
+      const y = 0.1;
       pos.push(
         a.x - px, a.y + y, a.z - pz, a.x + px, a.y + y, a.z + pz, b.x + px, b.y + y, b.z + pz,
         a.x - px, a.y + y, a.z - pz, b.x + px, b.y + y, b.z + pz, b.x - px, b.y + y, b.z - pz,
@@ -1137,7 +1162,7 @@ export class PlatformKit {
   }
 
   private haloMaterial(): THREE.MeshBasicMaterial {
-    const m = new THREE.MeshBasicMaterial({
+    const m = this.decalDepth(new THREE.MeshBasicMaterial({
       map: this.glowTex,
       color: 0xffc978,
       transparent: true,
@@ -1148,7 +1173,7 @@ export class PlatformKit {
       blending: THREE.AdditiveBlending,
       depthWrite: false,
       side: THREE.DoubleSide,
-    });
+    }));
     this.track(m);
     return m;
   }
@@ -1164,14 +1189,14 @@ export class PlatformKit {
     // show up against. A play-tester stood at a gate and reported it as "just a
     // big wall" with no cue in sight. Normal blending TINTS instead of adding, so
     // the column reads as a saffron shaft on snow and still glows against sky.
-    const m = new THREE.MeshBasicMaterial({
+    const m = this.decalDepth(new THREE.MeshBasicMaterial({
       map: this.shaftTex,
       color: 0xffa53d,
       transparent: true,
       opacity: 0.5,
       depthWrite: false,
       side: THREE.DoubleSide,
-    });
+    }));
     this.track(m);
     return m;
   }
@@ -1183,14 +1208,14 @@ export class PlatformKit {
     }
     // Same reasoning as the light column: a breadcrumb that only adds light is
     // invisible on snow.
-    const m = new THREE.MeshBasicMaterial({
+    const m = this.decalDepth(new THREE.MeshBasicMaterial({
       map: this.ribbonTex,
       color: 0xff9c33,
       transparent: true,
       opacity: 0.62,
       depthWrite: false,
       side: THREE.DoubleSide,
-    });
+    }));
     this.track(m);
     return m;
   }
@@ -1243,7 +1268,7 @@ export class PlatformKit {
   /** Additive landing mat lying on a crest: the same "you can land here" cue the
    *  answer plinths use, so the affordance is learned once. */
   makeLandingMat(w: number, d: number): THREE.Mesh {
-    const mat = new THREE.MeshBasicMaterial({
+    const mat = this.decalDepth(new THREE.MeshBasicMaterial({
       map: this.glowTex,
       color: 0xffc070,
       transparent: true,
@@ -1251,7 +1276,7 @@ export class PlatformKit {
       blending: THREE.AdditiveBlending,
       depthWrite: false,
       side: THREE.DoubleSide,
-    });
+    }));
     this.track(mat);
     const mesh = new THREE.Mesh(this.geo(new THREE.PlaneGeometry(w, d)), mat);
     mesh.rotation.x = -Math.PI / 2;

@@ -50,6 +50,12 @@ import { makeWaySignTexture } from './signage';
 /** How far a plug platform's collider extends below its top face. Deep enough
  *  that it seals its opening from the side even where the ground falls away. */
 const PLUG_COLLIDER_DEPTH = 2.8;
+/** How far a glowing landing mat floats above the surface it marks. Doubled from
+ *  4 cm: on a phone's depth buffer 4 cm at 100 m is inside the quantisation, and a
+ *  decal that shares a depth bucket with the ground shimmers as the camera moves.
+ *  See PlatformKit.decalDepth for the hardware half of the same fix. */
+const MAT_LIFT = 0.09;
+
 /** Widest slot between two consecutive step crests that gets floored over. Any
  *  wider than this and the gap is a legitimate stretch of route rather than a pit
  *  the player can fall into and feel swallowed by. */
@@ -138,7 +144,7 @@ export class TraversalCourse {
           const crest = bandCrestAt(band, 0, boxes);
           if (Number.isFinite(crest)) {
             const mat = kit.makeLandingMat(4.4, band.d * 1.5);
-            mat.position.set(0, crest + 0.04, band.z);
+            mat.position.set(0, crest + MAT_LIFT, band.z);
             this.group.add(mat);
           }
           this.crossingWands(kit, 0, band.z + WAND_LEAD, false);
@@ -242,7 +248,7 @@ export class TraversalCourse {
     this.group.add(mesh);
 
     const mat = kit.makeLandingMat(p.w * 1.05, p.d * 1.6);
-    mat.position.set(p.x, p.top + 0.04, p.z);
+    mat.position.set(p.x, p.top + MAT_LIFT, p.z);
     this.group.add(mat);
 
     this.colliders.push({
@@ -301,7 +307,10 @@ export class TraversalCourse {
       new THREE.Vector3(x, terrainHeight(x, z), z);
     // Start on the centre line well back, angle across, then run straight in.
     pts.push(at(0, nearZ + RIBBON_LEAD));
-    const steps = 6;
+    // One sample every ~1.2 m. At the old 6 samples over 15 m each segment spanned
+    // 2.5 m, and a straight chord over 2.5 m of drifted snow can sink below the
+    // surface in the middle — which reads as the ribbon flickering in and out.
+    const steps = Math.max(6, Math.round(RIBBON_LEAD / 1.2));
     for (let i = 1; i <= steps; i++) {
       const u = i / steps;
       // Smoothstep the lateral move so the ribbon curves instead of doglegging.
