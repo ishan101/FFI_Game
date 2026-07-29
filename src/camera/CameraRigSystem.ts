@@ -563,16 +563,15 @@ export class CameraRigSystem implements System, CameraRigService {
      * carries the question and all four lettered answers, which is where a phone
      * player reads them, so the world only has to show him which lane he is in.
      */
-    const scale = clamp(
-      NARROW_ZOOM_BASE + (1 - NARROW_ZOOM_BASE) * (camera.aspect / REF_ASPECT),
-      NARROW_ZOOM_MIN,
-      1,
-    );
-    const want = clamp(
-      need - have,
-      FRAME_MIN_PULLBACK * scale,
-      FRAME_MAX_PULLBACK * scale * scale,
-    );
+    /*
+     * On a portrait phone the ceiling is an absolute one, not a scaling of the
+     * desktop figure. Scaling it (even quadratically) still allowed ~5 m of
+     * pull-back, which took the character from 24% of the frame down to 13% the
+     * moment a question appeared — a bigger shrink than the whole aspect fix had
+     * just undone, in exchange for a lane cluster that cannot fit either way.
+     */
+    const maxPull = clamp(FRAME_MAX_PULLBACK * (camera.aspect / REF_ASPECT), 2, FRAME_MAX_PULLBACK);
+    const want = clamp(need - have, Math.min(FRAME_MIN_PULLBACK, maxPull * 0.8), maxPull);
     this.framePullback = damp(this.framePullback, want, 3, dt);
   }
 
@@ -788,7 +787,14 @@ const REF_ASPECT = 1.6;
 /** Boom scale at aspect 0, and the floor. The floor is what portrait phones get;
  *  any closer and the character starts occluding the route ahead of him. */
 const NARROW_ZOOM_BASE = 0.55;
-const NARROW_ZOOM_MIN = 0.72;
+/**
+ * 0.72 put him at 27% of the frame height, and a play-tester's verdict on that was
+ * "too close to the screen" — which is fair: at that distance the boy starts
+ * competing with the route ahead of him for the middle of the frame. 0.84 lands
+ * around 23%, comfortably bigger than the 17% he was before any of this and back to
+ * reading as a third-person chase rather than an over-the-shoulder shot.
+ */
+const NARROW_ZOOM_MIN = 0.84;
 const BASE_PITCH = 0.16;
 /** The boom can never shorten past this, so the lens stays outside the boy. */
 const MIN_BOOM = 2.15;

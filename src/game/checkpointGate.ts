@@ -71,6 +71,21 @@ export interface GateResources {
   wayPlate(label: string): THREE.Texture;
   height(x: number, z: number): number;
   anisotropy: number;
+  /**
+   * Physical scale of the answer boards.
+   *
+   * The boards are 4.4 x 2.06 m, sized so the type resolves from 26 m out on a
+   * desktop frame. On a phone in portrait the camera now sits much closer to the
+   * gate (the pull-back had to be capped, because on that aspect it shrank the
+   * character to 13% of the frame in exchange for a lane cluster that could not fit
+   * anyway) — and at that distance a 4.4 m board is wider than the viewport. A
+   * capture shows two of them filling the top half of the screen with cropped words
+   * on them, which is worse than useless: the HUD already carries the question and
+   * all four answers in full. Scaled down on the mobile tier, the boards go back to
+   * doing the one job the world needs from them — showing which lane is which
+   * letter.
+   */
+  boardSize: number;
 }
 
 export class CheckpointGate {
@@ -212,6 +227,7 @@ export class CheckpointGate {
         answerTexture: res.board(question.answers[this.order[slot]]),
         letterTexture: res.letters[slot],
         verdictTextures: res.verdict,
+        boardSize: res.boardSize,
         seed: 3300 + index * 97 + slot * 13,
       });
       this.platforms.push(platform);

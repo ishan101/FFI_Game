@@ -70,6 +70,8 @@ export interface AnswerPlatformOptions {
   answerTexture: THREE.Texture;
   letterTexture: THREE.Texture;
   verdictTextures: { correct: THREE.Texture; wrong: THREE.Texture };
+  /** Physical board scale; see GateResources.boardSize. */
+  boardSize?: number;
   seed: number;
 }
 
@@ -116,16 +118,19 @@ export class AnswerPlatform {
     // player was level with the cluster every board was tucked behind its own
     // plinth. It is now on the APPROACH (+Z) edge, inside the footprint, lifted
     // clear of the player's head and tilted down towards his eyeline.
-    const board = kit.makeAnswerBoard(BOARD_W, BOARD_H, o.answerTexture, o.letterTexture);
+    const k = o.boardSize ?? 1;
+    const boardW = BOARD_W * k;
+    const boardH = BOARD_H * k;
+    const board = kit.makeAnswerBoard(boardW, boardH, o.answerTexture, o.letterTexture);
     this.panel = board.panel;
-    board.group.position.set(0, BOARD_LIFT + BOARD_H / 2, BOARD_Z);
+    board.group.position.set(0, BOARD_LIFT + boardH / 2, BOARD_Z);
     board.group.rotation.x = BOARD_TILT;
     this.root.add(board.group);
     // Posts land on the plinth top (|x| = 1.04 against a half-width of 1.5) and
     // stay standing after the rampart has sunk away.
     this.root.add(
       this.positioned(
-        kit.makeBoardPosts(BOARD_W * 0.52, BOARD_LIFT + BOARD_H * 0.86),
+        kit.makeBoardPosts(boardW * 0.52, BOARD_LIFT + boardH * 0.86),
         BOARD_Z + BOARD_POST_Z_OFFSET,
       ),
     );
@@ -139,7 +144,7 @@ export class AnswerPlatform {
       color: new THREE.Color(BOARD_GAIN, BOARD_GAIN, BOARD_GAIN),
     });
     this.stamp = new THREE.Mesh(new THREE.PlaneGeometry(1.05, 1.05), this.stampMaterial);
-    this.stamp.position.set(BOARD_W * 0.3, BOARD_LIFT + BOARD_H / 2 + 0.02, BOARD_Z + 0.14);
+    this.stamp.position.set(boardW * 0.3, BOARD_LIFT + boardH / 2 + 0.02, BOARD_Z + 0.14);
     this.stamp.rotation.x = BOARD_TILT;
     // Unique, so two verdict stamps in view can never swap draw order and pop.
     // See PlatformKit.decalOrder for why that matters now the overlays are

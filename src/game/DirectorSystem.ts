@@ -190,6 +190,9 @@ export class DirectorSystem implements System, GameDirectorService, DirectorInte
       wayPlate: (label) => this.plateTexture(label),
       height: (x, z) => terrain.height(x, z),
       anisotropy: ctx.quality.anisotropy,
+      // See GateResources.boardSize: on a phone the camera is close enough to the
+      // gate that a full-size board is wider than the screen.
+      boardSize: ctx.quality.tier === 'mobile' ? 0.66 : 1,
     };
     for (let i = 0; i < CHECKPOINT_COUNT; i++) {
       const gate = new CheckpointGate(i, QUIZ[i], res);

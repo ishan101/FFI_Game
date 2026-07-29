@@ -1045,7 +1045,13 @@ export class PlatformKit {
     }
 
     if (!this.lowTier) {
-      const cone = this.geo(new THREE.ConeGeometry(0.42, 1.4, 4));
+      // A 4-sided CONE is a party hat: smooth, symmetric, and identical to every
+      // other one on the wall. A mobile capture has two of them standing over a
+      // gate reading exactly like blue traffic cones. A tapered square PRISM is
+      // what a sérac is — a fractured block, wider at the base than the top but
+      // still flat-faced — and leaning them at different angles breaks the
+      // repetition that made them read as props.
+      const cone = this.geo(taperedPrism(0.62, 0.52, 1.25, 0.42));
       for (const b of blocks) {
         const w = b.x1 - b.x0;
         if (Math.abs((b.x0 + b.x1) / 2) < FLANK_ROUGH_X * 0.5) continue;
@@ -1054,10 +1060,13 @@ export class PlatformKit {
           const m = new THREE.Mesh(cone, this.ice);
           m.position.set(
             b.x0 + ((i + 0.5) * w) / n + (rand() - 0.5) * 0.4,
-            b.top + 0.34 + rand() * 0.3,
+            // taperedPrism's top face is at its own y = 0, so the block hangs below
+            // the position: lift it by roughly its height to stand it on the crest.
+            b.top + 1.05 + rand() * 0.4,
             (rand() - 0.5) * depth * 0.4,
           );
           m.rotation.y = rand() * 1.6;
+          m.rotation.z = (rand() - 0.5) * 0.34;
           m.scale.set(0.8 + rand() * 0.4, 0.7 + rand() * 0.8, 0.8 + rand() * 0.4);
           m.castShadow = true;
           g.add(m);
@@ -1513,17 +1522,19 @@ export class PlatformKit {
     // silhouette still reads as broken ice from the cornice displacement alone.
     if (this.lowTier) spikes = Math.min(spikes, 2);
     if (spikes > 0) {
-      const cone = this.geo(new THREE.ConeGeometry(0.4, 1.3, 4));
+      // Tapered prisms, not cones — see the note in makeGateWall.
+      const cone = this.geo(taperedPrism(0.58, 0.5, 1.2, 0.4));
       for (let i = 0; i < spikes; i++) {
         const t = spikes === 1 ? 0.5 : i / (spikes - 1);
         const m = new THREE.Mesh(cone, this.ice);
         m.position.set(
           (t - 0.5) * Math.max(0, w - 0.8),
-          0.34 + rand() * 0.34,
+          // Same lift as the gate wall's séracs: the prism's top face is y = 0.
+          1.0 + rand() * 0.4,
           (rand() - 0.5) * d * 0.42,
         );
         m.rotation.y = rand() * 1.6;
-        m.rotation.z = (rand() - 0.5) * 0.2;
+        m.rotation.z = (rand() - 0.5) * 0.36;
         m.scale.set(0.78 + rand() * 0.5, 0.7 + rand() * 0.9, 0.78 + rand() * 0.5);
         m.castShadow = true;
         g.add(m);
